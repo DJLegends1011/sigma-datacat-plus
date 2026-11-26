@@ -8,7 +8,7 @@ import {
     parseJanitoraiSession,
     janitoraiRefreshGrant,
     janitoraiVerifyToken,
-} from '../client/janitorai-auth.js';
+} from './janitorai-auth.js';
 
 export const T_JAI = 'x_datacat_plus_jai';
 const REFRESH_MARGIN_MS = 120000;

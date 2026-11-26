@@ -33,16 +33,18 @@ function injectModal() {
     injected = true;
     const modalHtml = `
     <div id="${MODAL_ID}" class="cl-modal">
-        <div class="cl-modal-content datacat-restore-content" style="max-width: calc(760px * var(--modal-scale, 1));">
+        <div class="cl-modal-content datacat-restore-content">
             <div class="cl-modal-header">
                 <h3><i class="fa-solid fa-image"></i> Restore Original Avatars</h3>
-                <button id="datacatRestoreCloseBtn" class="cl-modal-close"><i class="fa-solid fa-xmark"></i></button>
+                <button id="datacatRestoreCloseBtn" class="cl-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div class="cl-modal-body datacat-restore-body" id="datacatRestoreBody"></div>
             <div class="cl-modal-footer datacat-restore-footer" id="datacatRestoreFooter"></div>
         </div>
     </div>`;
     document.body.insertAdjacentHTML('beforeend', modalHtml);
+    // Sigma's dialog sizing (width, the UI scale), as its other dialogs get
+    CoreAPI.mountDialogSizing(MODAL_ID);
 
     byId('datacatRestoreCloseBtn')?.addEventListener('click', () => closeModal());
     byId(MODAL_ID)?.addEventListener('click', (e) => {
@@ -144,11 +146,9 @@ function renderScanProgress() {
 async function startScan() {
     const token = ++opToken;
     running = true;
-    const allLinked = await CoreAPI.getAllLinkedCharacters();
-    const linked = (Array.isArray(allLinked) ? allLinked : [])
-        .filter(entry => entry?.provider?.id === PROVIDER_ID || entry?.char?.data?.extensions?.[PROVIDER_ID]?.id)
-        .map(entry => entry.char)
-        .filter(Boolean);
+    // the server picks the cards linked to this provider, a page at a time, instead of the whole library
+    const linked = (await CoreAPI.fetchCharacterSetWhere({ provider: PROVIDER_ID }, ['name', 'links']))
+        .filter(c => c?.data?.extensions?.[PROVIDER_ID]?.id);
     counts = { total: linked.length, scanned: 0, candidates: 0, fine: 0, gone: 0, sanitized: 0, failed: 0 };
     candidates = [];
 
@@ -196,7 +196,7 @@ async function scanOne(char, token) {
         const hash = await CoreAPI.calculateHash(buf);
         if (MODERATION_PLACEHOLDER_HASHES.has(hash)) { counts.sanitized++; return; }
 
-        const charKey = char.id || char.avatar;
+        const charKey = char.id;
         const localUrl = CoreAPI.getCharacterAvatarUrl(charKey);
         const [localDims, remoteDims] = await Promise.all([loadDims(localUrl), bufDims(buf, remoteUrl)]);
         if (token !== opToken) return;
@@ -280,10 +280,10 @@ function renderReview() {
     byId('datacatRestoreFooter').innerHTML = `
         ${progressHtml('datacatRestoreApplyProgress', 'Applying...')}
         <div class="datacat-restore-actions" id="datacatRestoreActions">
-            <button id="datacatRestoreToggleAll" class="cl-btn">Select None</button>
+            <button id="datacatRestoreToggleAll" class="cl-btn cl-btn-secondary">Select None</button>
             <button id="datacatRestoreApplyBtn" class="cl-btn cl-btn-primary"></button>
         </div>`;
-    byId('datacatRestoreApplyProgress').style.display = 'none';
+    byId('datacatRestoreApplyProgress').hidden = true;
     byId('datacatRestoreToggleAll').addEventListener('click', () => {
         const any = candidates.some(c => c.checked && c.applied === null);
         candidates.forEach(c => { if (c.applied === null) c.checked = !any; });
@@ -319,8 +319,8 @@ async function applySelected() {
     const total = candidates.filter(c => c.checked && c.applied === null).length;
     const progressEl = byId('datacatRestoreApplyProgress');
     const actionsEl = byId('datacatRestoreActions');
-    if (progressEl) progressEl.style.display = '';
-    if (actionsEl) actionsEl.style.display = 'none';
+    if (progressEl) progressEl.hidden = false;
+    if (actionsEl) actionsEl.hidden = true;
     updateProgress('datacatRestoreApplyProgress', `Applying avatars... 0/${total}`, 0, total);
 
     for (let i = 0; i < candidates.length; i++) {
@@ -335,22 +335,19 @@ async function applySelected() {
             const buf = await resp.arrayBuffer();
             if (token !== opToken) return;
 
-            // CL-only: ST /api/characters/edit-avatar + CoreAPI.getCSRFToken + notifySTCharacterEdited
-            // replaced by Sigma's CoreAPI.editAvatar + notifyCharacterChanged.
+            // Sigma's editAvatar also busts the picture cache and tells an open conversation
             await CoreAPI.editAvatar(c.avatar, buf);
 
             c.applied = true;
             upgraded++;
-            CoreAPI.bumpAvatarCacheBust(c.avatar);
-            CoreAPI.notifyCharacterChanged?.(c.avatar);
-            setRowStatus(i, '<i class="fa-solid fa-circle-check" style="color: var(--cl-success-bright);"></i>');
+            setRowStatus(i, '<i class="fa-solid fa-circle-check text-success-bright"></i>');
             const row = byId('datacatRestoreBody')?.querySelector(`.datacat-restore-row[data-idx="${i}"]`);
             row?.querySelector('input[type="checkbox"]')?.setAttribute('disabled', '');
         } catch (e) {
             console.error('[DatacatAvatarRestore] apply failed:', c.avatar, e);
             c.applied = false;
             failed++;
-            setRowStatus(i, `<i class="fa-solid fa-circle-xmark" style="color: var(--cl-error-bright);" title="${CoreAPI.escapeHtml(e.message)}"></i>`);
+            setRowStatus(i, `<i class="fa-solid fa-circle-xmark text-error-bright" title="${CoreAPI.escapeHtml(e.message)}"></i>`);
         }
         processed++;
         updateProgress('datacatRestoreApplyProgress', `Applying avatars... ${processed}/${total}`, processed, total);
@@ -360,8 +357,8 @@ async function applySelected() {
     running = false;
     const progressElDone = byId('datacatRestoreApplyProgress');
     const actionsElDone = byId('datacatRestoreActions');
-    if (progressElDone) progressElDone.style.display = 'none';
-    if (actionsElDone) actionsElDone.style.display = '';
+    if (progressElDone) progressElDone.hidden = true;
+    if (actionsElDone) actionsElDone.hidden = false;
     updateApplyCount();
     if (upgraded) CoreAPI.performSearch();
     CoreAPI.showToast(

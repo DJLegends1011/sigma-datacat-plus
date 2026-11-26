@@ -23,32 +23,30 @@ const DC_PROXY_REDIRECT_LIMIT = 3;
 const DC_PROXY_MAX_BYTES = 50 * 1024 * 1024;
 
 /**
- * Read an upstream body, giving up as soon as it passes `maxBytes` (a missing or wrong
- * content-length can't make the server hold more than the cap).
+ * Collect an upstream body into one Buffer, stopping once it grows past `maxBytes`, whatever
+ * content-length claimed. Leaving the loop early cancels the stream.
  * @returns {Promise<{buffer: Buffer|null, size: number}>} buffer is null past the cap; size is what was seen
  */
 export async function readDcBodyCapped(response, maxBytes) {
-    const declared = Number(response.headers.get('content-length'));
-    if (declared > maxBytes) {
+    const claimed = Number(response.headers.get('content-length'));
+    if (Number.isFinite(claimed) && claimed > maxBytes) {
         await response.body?.cancel().catch(() => {});
-        return { buffer: null, size: declared };
+        return { buffer: null, size: claimed };
     }
-    if (!response.body) return { buffer: Buffer.alloc(0), size: 0 };
-    const reader = response.body.getReader();
-    const parts = [];
-    let size = 0;
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > maxBytes) {
-            await reader.cancel().catch(() => {});
-            return { buffer: null, size };
+    const chunks = [];
+    let total = 0;
+    if (response.body) {
+        for await (const chunk of response.body) {
+            total += chunk.byteLength;
+            if (total > maxBytes) return { buffer: null, size: total };
+            chunks.push(chunk);
         }
-        parts.push(value);
     }
-    return { buffer: Buffer.concat(parts, size), size };
+    return { buffer: Buffer.concat(chunks, total), size: total };
 }
+
+// DataCat's JSON answers (auth, folders, follows, extraction) are small; the cap only stops a runaway body.
+const DC_JSON_MAX_BYTES = 8 * 1024 * 1024;
 
 function dcHeaders(token, options = {}) {
     return buildDataCatHeaders({
@@ -133,7 +131,8 @@ function requireDcAccount(req, res) {
 }
 
 async function readDcResponse(response) {
-    const rawText = await response.text().catch(() => '');
+    const { buffer } = await readDcBodyCapped(response, DC_JSON_MAX_BYTES).catch(() => ({ buffer: null }));
+    const rawText = buffer ? buffer.toString('utf8') : '';
     let data = null;
     if (rawText) {
         try {
@@ -220,7 +219,7 @@ async function getPublicSessionId(token, deviceToken) {
             headers: dcHeaders(token, { deviceToken }),
         });
         if (!resp.ok) return null;
-        const data = await resp.json();
+        const { data } = await readDcResponse(resp);
         const publicUser = (data.users || []).find(u => u.isPublic);
         if (!publicUser?.sessions) return null;
         // Pick a non-background, logged_in session
@@ -284,61 +283,6 @@ async function activateDcAccountSession(token, deviceToken) {
     } catch (err) {
         return { ok: false, reason: err.message };
     }
-}
-
-function guardDcProxyTargetFallback(req, res) {
-    const rawSplat = req.params?.splat;
-    const splat = Array.isArray(rawSplat) ? rawSplat.join('/') : String(rawSplat || '');
-    const targetPath = '/' + splat.replace(/^\/+/, '');
-
-    let targetUrl;
-    try {
-        targetUrl = new URL(targetPath, DATACAT_BASE);
-        targetUrl.search = new URL(req.url, 'http://localhost').search;
-    } catch {
-        res.status(400).json({ error: 'Invalid DataCat proxy path' });
-        return null;
-    }
-
-    if (targetUrl.origin !== DATACAT_BASE) {
-        res.status(403).json({ error: 'Proxy target must be datacat.run' });
-        return null;
-    }
-
-    if (!DC_ALLOWED_PATHS.some(re => re.test(targetUrl.pathname))) {
-        console.warn(`[datacat-plus] DC proxy blocked: ${targetUrl.pathname}`);
-        res.status(403).json({ error: 'Proxy path not allowed' });
-        return null;
-    }
-    return targetUrl;
-}
-
-async function fetchDcProxyTarget(targetUrl, token, deviceToken, ctx) {
-    const init = {
-        method: 'GET',
-        headers: buildDataCatHeaders({ sessionToken: token, deviceToken }),
-    };
-    if (ctx?.helpers?.sameHostFetch) {
-        return ctx.helpers.sameHostFetch(targetUrl, init, { maxRedirects: DC_PROXY_REDIRECT_LIMIT });
-    }
-    let currentUrl = targetUrl;
-    for (let redirects = 0; redirects <= DC_PROXY_REDIRECT_LIMIT; redirects++) {
-        const response = await fetch(currentUrl.toString(), {
-            ...init,
-            redirect: 'manual',
-        });
-
-        const isRedirect = response.status >= 300 && response.status < 400;
-        const location = response.headers.get('location');
-        if (!isRedirect || !location) return response;
-
-        const nextUrl = new URL(location, currentUrl);
-        if (nextUrl.origin !== DATACAT_BASE) {
-            throw new Error('Blocked off-origin DataCat redirect');
-        }
-        currentUrl = nextUrl;
-    }
-    throw new Error('Too many DataCat redirects');
 }
 
 export function registerDataCatRoutes(router, ctx = null) {
@@ -1103,18 +1047,20 @@ export function registerDataCatRoutes(router, ctx = null) {
             return res.status(401).json({ error: 'No DataCat session token configured' });
         }
 
-        const targetUrl = ctx?.helpers?.guardProxyTarget
-            ? ctx.helpers.guardProxyTarget(req, res, {
-                base: DATACAT_BASE,
-                allowedPaths: DC_ALLOWED_PATHS,
-                hosts: 'datacat.run',
-                label: 'DataCat',
-            })
-            : guardDcProxyTargetFallback(req, res);
+        // Sigma's proxy gate and same-host redirect follower (always present on API 2.7)
+        const targetUrl = ctx.helpers.guardProxyTarget(req, res, {
+            base: DATACAT_BASE,
+            allowedPaths: DC_ALLOWED_PATHS,
+            hosts: 'datacat.run',
+            label: 'DataCat',
+        });
         if (!targetUrl) return;
 
         try {
-            const response = await fetchDcProxyTarget(targetUrl, active.token, session.deviceToken, ctx);
+            const response = await ctx.helpers.sameHostFetch(targetUrl, {
+                method: 'GET',
+                headers: buildDataCatHeaders({ sessionToken: active.token, deviceToken: session.deviceToken }),
+            }, { maxRedirects: DC_PROXY_REDIRECT_LIMIT });
 
             const contentType = response.headers.get('content-type') || '';
             // capped, and sandboxed so an upstream HTML/SVG answer never runs same-origin in Sigma

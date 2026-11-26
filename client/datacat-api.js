@@ -685,8 +685,6 @@ export function mapDatacatFollowRow(row) {
     };
 }
 
-// JanitorAI account auth moved to janitorai-auth.js (shared with the server half)
-export { decodeJanitoraiClaims, parseJanitoraiSession, janitoraiRefreshGrant, janitoraiVerifyToken } from './janitorai-auth.js';
 
 // ========================================
 // METADATA FETCH

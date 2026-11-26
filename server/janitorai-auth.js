@@ -1,16 +1,11 @@
-// JanitorAI account auth (Supabase GoTrue), moved out of datacat-api.js unchanged so the
-// server half can run it too: the token pair is now kept server-side (see server/janitorai-session.js).
-// Pure HTTP, no DOM and no Sigma imports, so Node and the page both load it.
+// JanitorAI account auth (Supabase GoTrue) for the server half, which keeps the JanitorAI login
+// (server/janitorai-session.js) so it never sits in the page. Sigma's own janitor-session.js does
+// this in the page for its JanitorAI provider and imports core-api, so the server can't use it.
+// Login/refresh go to JanitorAI's Supabase auth (supabase.co, not behind its Cloudflare check).
+// The anon key below is JanitorAI's PUBLIC publishable key (role:anon) from its own web page.
+// Access tokens live ~3h; the refresh token rotates on every use, so the caller saves the new one.
 
-// ========================================
-// JANITORAI ACCOUNT AUTH (Supabase GoTrue)
-// ========================================
-// Unlocks page 2+ of the Hampter sorts. JanitorAI auth is Supabase; the
-// anon key below is their PUBLIC publishable key (role:anon), shipped in the janitorai
-// frontend bundle, safe to embed. Login/refresh hit supabase.co directly (CORS *, and it is
-// NOT behind JanitorAI's Cloudflare bot gate), so the whole flow is client-side, no cl-helper.
-// Access tokens live ~3h; the refresh token rotates on every use, so callers must persist the
-// new one each refresh. Pure HTTP here; the stateful session layer lives in datacat-provider.
+import { readDcBodyCapped } from './datacat-routes.js';
 
 const JANITORAI_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1jbXp4dHpvbW1wbnhreW5kZGJvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3MjgzNzA3NDAsImV4cCI6MjA0Mzk0Njc0MH0.UfRPni4ga9Lmin8j0JjV5ouuK9bXp8tsqPJ8pMTDDAI';
 const JANITORAI_AUTH_BASE = 'https://mcmzxtzommpnxkynddbo.supabase.co/auth/v1';
@@ -78,7 +73,10 @@ export async function janitoraiRefreshGrant(refreshToken) {
     } catch (e) {
         return { access_token: '', refresh_token: '', dead: false }; // transient; keep the token for retry
     }
-    const data = await resp.json().catch(() => null);
+    // a token answer is a few KB; the cap only stops a runaway body
+    const { buffer } = await readDcBodyCapped(resp, 1024 * 1024).catch(() => ({ buffer: null }));
+    let data = null;
+    try { data = buffer ? JSON.parse(buffer.toString('utf8')) : null; } catch { data = null; }
     if (!resp.ok || !data?.access_token) {
         const dead = resp.status === 400 || resp.status === 401;
         return { access_token: '', refresh_token: '', dead };
