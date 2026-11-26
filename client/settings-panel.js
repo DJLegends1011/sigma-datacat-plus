@@ -72,7 +72,7 @@ export function settingsMarkup() {
         </div>
         <div class="settings-row u-gap-sm">
             <button type="button" id="dcPlusAccountLoginBtn" class="settings-action-btn primary" disabled><i class="fa-solid fa-right-to-bracket"></i> Sign In</button>
-            <button type="button" id="dcPlusAccountLogoutBtn" class="settings-action-btn danger" style="display: none;"><i class="fa-solid fa-right-from-bracket"></i> Log Out</button>
+            <button type="button" id="dcPlusAccountLogoutBtn" class="settings-action-btn danger" hidden><i class="fa-solid fa-right-from-bracket"></i> Log Out</button>
         </div>
         <div class="provider-link-divider" id="dcPlusTokenDivider"><span>or use a session token</span></div>
         <div class="settings-row" id="dcPlusTokenHintRow">
@@ -273,15 +273,15 @@ export function bindSettings(root, { settings, CoreAPI, signal }) {
             const user = result.user || null;
             const label = user?.username || user?.email || 'Signed in';
             badge(accountStatus, true, `<i class="fa-solid fa-circle"></i> ${esc(label)}`);
-            signedOutOnly.forEach(b => { if (b) b.style.display = 'none'; });
-            if (logoutBtn) logoutBtn.style.display = '';
+            signedOutOnly.forEach(b => { if (b) b.hidden = true; });
+            if (logoutBtn) logoutBtn.hidden = false;
             void loadOrderList(String(user?.id || user?.email || label));
             return;
         }
         clearOrderList();
         badge(accountStatus, false, `<i class="fa-solid fa-circle"></i> ${result?.error ? 'Error' : 'Signed out'}`);
-        signedOutOnly.forEach(b => { if (b) b.style.display = ''; });
-        if (logoutBtn) logoutBtn.style.display = 'none';
+        signedOutOnly.forEach(b => { if (b) b.hidden = false; });
+        if (logoutBtn) logoutBtn.hidden = true;
         updateLoginBtnState();
     }
 

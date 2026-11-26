@@ -113,3 +113,35 @@ test('Following > Manage: the toggle id is the one Sigma wires (${provider.id}Fo
     assert.match(browse, /id="\$\{this\.provider\.id\}FollowMgrToggle"/);
     assert.doesNotMatch(browse, /id="datacatFollowMgrToggle"/);
 });
+
+test("Browse / Following and the creator filter run on Sigma's view modes and creator scope", () => {
+    // the two modes and the creator filter are declared for Sigma's BrowseView, which switches,
+    // loads, reloads and returns to the mode a creator view was opened from
+    assert.match(browse, /get viewModes\(\) \{/);
+    assert.match(browse, /get creatorScope\(\) \{/);
+    assert.match(browse, /resetSessionState\(\) \{/);
+    assert.match(browse, /view\.enterCreatorScope\(\(\) => \{/);
+    assert.match(browse, /function clearCreatorFilter\(\) \{\s+view\.clearCreatorScope\(\);/);
+    assert.match(browse, /return view\.switchViewMode\(mode\);/);
+    // the CL bookkeeping is gone
+    assert.doesNotMatch(browse, /_returnToFollowing/);
+    assert.doesNotMatch(browse, /\n    activate\(container/);
+    assert.doesNotMatch(browse, /\n    loadMore\(\) \{/);
+    // a creator picked in Manage is not pre-switched to Browse (that would lose the way back)
+    assert.doesNotMatch(browse, /browseCreatorFromManager\(creator\) \{\s+switchDatacatViewMode/);
+    // reload triggers go through Sigma's reload, not a direct first-page load
+    const direct = browse.match(/loadCharacters\(false\)/g) || [];
+    assert.equal(direct.length, 2, 'only the mode load and the session start call loadCharacters(false)');
+});
+
+test('Creator download is registered with Sigma (registerCdAdapter) and never starts extractions', () => {
+    assert.match(browse, /registerCdAdapter\(PROVIDER_ID, \{/);
+    assert.match(browse, /importThroughCommand\(provider, id, character, \{\}\)/);
+    assert.doesNotMatch(browse.slice(browse.indexOf('registerCdAdapter(PROVIDER_ID')), /submitExtraction/);
+});
+
+test('URL search uses Sigma parseProviderUrl', () => {
+    assert.match(browse, /const url = parseProviderUrl\(val\);/);
+    assert.doesNotMatch(browse, /new URL\(val\.startsWith/);
+    assert.doesNotMatch(browse, /function markCardAsImported/);
+});

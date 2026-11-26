@@ -9,10 +9,10 @@ import {
     BrowseView, renderViewToggle, updateNsfwToggleButton, renderFeatureFilterItems, setFilterCount,
     featureFilterState, libraryFeatureRows, activeFeatureRows, featurePasses, countActiveFeatures,
     browseCardImageWidth, cardTagsHtml, libraryBadgeHtml, libraryCardClass,
-    tagStateButtonHtml, updateTagStateButton,
+    tagStateButtonHtml, updateTagStateButton, registerCdAdapter, cdCharId,
 } from '/modules/providers/browse-view.js';
 import CoreAPI from '/modules/core-api.js';
-import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, deferRender, deferCall, isMobileMode, renderBrowseError } from '/modules/providers/provider-utils.js';
+import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, hideSections, deferRender, deferCall, isMobileMode, renderBrowseError, parseProviderUrl, importThroughCommand } from '/modules/providers/provider-utils.js';
 import { PROVIDER_ID } from './datacat-id.js';
 import {
     datacatGetSettingsFolders,
@@ -140,7 +140,6 @@ let saucepanCreatorHandle = '';
 // When browsing a saucepan creator, the API returns the entire list in one
 // shot, so we cache it here and paginate client-side via `loadCharacters`.
 let _saucepanCreatorFullList = [];
-let _returnToFollowing = false;
 let datacatSortMode = 'recent';
 let datacatCreatorSortMode = 'chat_count';
 
@@ -246,8 +245,9 @@ async function syncDatacatBlockedTags() {
     updateTagsButton();
     if (datacatTagsLoaded && !isJannyTagMode()) renderTagsList(document.getElementById('datacatTagsSearchInput')?.value || '');
     if (delegatesInitialized && datacatCharacters.length) {
-        datacatCurrentOffset = 0;
-        loadCharacters(false);
+        // the browse grid was fetched with the old list: refetch it now if it's showing, else on return
+        if (datacatViewMode === 'browse') view.reload();
+        else datacatCharacters = [];
     }
 }
 
@@ -1070,11 +1070,11 @@ async function loadCharacters(append = false) {
                     message: `Load failed: ${err.message}`,
                     view: `browse/${datacatSortMode}`,
                     flags: { nsfw: datacatNsfwEnabled },
-                    retry: () => loadCharacters(false),
+                    retry: () => view.reload({ force: true }),
                 });
             }
             const retryBtn = document.getElementById('datacatRetryBtn');
-            if (retryBtn) retryBtn.addEventListener('click', () => loadCharacters(false));
+            if (retryBtn) retryBtn.addEventListener('click', () => view.reload({ force: true }));
         }
     } finally {
         if (thisToken === datacatLoadToken) {
@@ -1263,8 +1263,7 @@ function renderTagsList(filter = '') {
         const stateBtn = item.querySelector('.browse-tag-state-btn');
         setTimeout(() => updateTagStateButton(stateBtn, next), 0);
         updateTagsButton();
-        datacatCurrentOffset = 0;
-        loadCharacters(false);
+        view.reload();
         refreshTagCounts();
     };
 }
@@ -1320,12 +1319,12 @@ function updateSourceFilterVisibility() {
     // Single-source modes (janny_*, hampter_*) make these filters useless.
     // Following view always mixes sources from followed creators, so always show.
     if (datacatViewMode === 'following') {
-        section.style.display = '';
+        section.hidden = false;
         return;
     }
     const isSingleSourceMode = isJannySortMode(datacatSortMode)
         || isHampterSortMode(datacatSortMode);
-    section.style.display = isSingleSourceMode ? 'none' : '';
+    section.hidden = isSingleSourceMode;
 }
 
 const JANNY_ALL_TAGS = Object.entries(JANNY_TAG_MAP)
@@ -1367,10 +1366,7 @@ function renderJannyTagsList(filter = '') {
             const jannyState = jannyActiveTagIds.has(tagId) ? 'include' : 'neutral';
             setTimeout(() => updateTagStateButton(btn, jannyState), 0); // see the DataCat list: keep the clicked icon attached
             updateTagsButton();
-            if (isHampterSortMode(datacatSortMode)) hampterCurrentPage = 1;
-            if (isJannySortMode(datacatSortMode)) meiliCurrentPage = 1;
-            datacatCurrentOffset = 0;
-            loadCharacters(false);
+            view.reload();
         });
     });
 }
@@ -1502,82 +1498,59 @@ function sortCreatorResults(list, mode) {
 async function browseCreator(creatorId, opts = {}) {
     if (!creatorId) return;
     const source = opts.source === 'saucepan' ? 'saucepan' : 'datacat';
-    datacatBrowseMode = 'creator';
-    datacatCreatorId = creatorId;
-    datacatCreatorSource = source;
-    saucepanCreatorHandle = source === 'saucepan' ? (opts.handle || '') : '';
-    _saucepanCreatorFullList = [];
-    datacatCurrentOffset = 0;
-    datacatCharacters = [];
-    datacatHasMore = true;
-    datacatGridRenderedCount = 0;
-
-    const banner = document.getElementById('datacatCreatorBanner');
-    const bannerName = document.getElementById('datacatCreatorBannerName');
-
+    const handle = source === 'saucepan' ? (opts.handle || '') : '';
+    let name;
     if (source === 'saucepan') {
         // Saucepan creators aren't on DataCat - skip the creator profile lookup.
-        datacatCreatorName = opts.name || saucepanCreatorHandle || creatorId;
+        name = opts.name || handle || creatorId;
     } else {
         const creator = await fetchDatacatCreator(creatorId);
-        if (creator) {
-            datacatCreatorName = creator.userName || creatorId;
-            // Seed the button from the account's real follow state when synced.
-            if (isDatacatFollowSyncEnabled() && typeof creator.isFollowed === 'boolean') {
-                setFollowState(creatorId, source, creator.isFollowed);
-            }
-        } else {
-            datacatCreatorName = creatorId;
+        name = creator?.userName || creatorId;
+        // Seed the button from the account's real follow state when synced.
+        if (creator && isDatacatFollowSyncEnabled() && typeof creator.isFollowed === 'boolean') {
+            setFollowState(creatorId, source, creator.isFollowed);
         }
     }
-    view._cdRef = { creatorId, source, name: datacatCreatorName, handle: saucepanCreatorHandle };
-
-    if (banner && bannerName) {
-        bannerName.textContent = datacatCreatorName;
-        banner.classList.remove('hidden');
+    // Sigma's creator scope (BrowseView.enterCreatorScope): it switches to Browse, remembers the mode
+    // and the search to go back to (Following, a typed query), shows the banner and reloads
+    view.enterCreatorScope(() => {
+        datacatBrowseMode = 'creator';
+        datacatCreatorId = creatorId;
+        datacatCreatorSource = source;
+        datacatCreatorName = name;
+        saucepanCreatorHandle = handle;
+        _saucepanCreatorFullList = [];
+        datacatCharacters = [];
+        datacatCurrentOffset = 0;
+        datacatHasMore = true;
+        datacatGridRenderedCount = 0;
+        // the creator listing takes no query, so the box empties (the scope's stash puts it back)
+        datacatSearchQuery = '';
+        meiliSearchQuery = '';
+        hampterSearchQuery = '';
+        const input = document.getElementById('datacatSearchInput');
+        if (input) input.value = '';
+        document.getElementById('datacatClearSearchBtn')?.classList.add('hidden');
+        view._cdRef = { creatorId, source, name, handle };
+        const bannerName = document.getElementById('datacatCreatorBannerName');
+        if (bannerName) bannerName.textContent = name;
         window.pushOverlayGuard?.();
-    }
-
-    updateFollowButton(creatorId, source);
-
-    datacatCreatorSortMode = 'chat_count';
-    const creatorSortEl = document.getElementById('datacatCreatorSortSelect');
-    if (creatorSortEl) creatorSortEl.value = 'chat_count';
-
-    updateSortOptions();
-
-    loadCharacters(false);
+        updateFollowButton(creatorId, source);
+        datacatCreatorSortMode = 'chat_count';
+        const creatorSortEl = document.getElementById('datacatCreatorSortSelect');
+        if (creatorSortEl) creatorSortEl.value = 'chat_count';
+    });
 }
 
+// Leave the creator scope: Sigma restores the search and goes back to the mode it came from.
 function clearCreatorFilter() {
-    datacatBrowseMode = 'recent';
-    datacatCreatorId = null;
-    datacatCreatorName = '';
-    datacatCreatorSource = 'datacat';
-    saucepanCreatorHandle = '';
-    _saucepanCreatorFullList = [];
-    datacatCharacters = [];
-    datacatCurrentOffset = 0;
-    datacatFreshLimit24 = 80;
-    datacatFreshLimitWeek = 20;
-    datacatHasMore = true;
-    datacatGridRenderedCount = 0;
+    view.clearCreatorScope();
+}
 
-    const banner = document.getElementById('datacatCreatorBanner');
-    if (banner) banner.classList.add('hidden');
-
-    const followBtn = document.getElementById('datacatFollowCreatorBtn');
-    if (followBtn) followBtn.style.display = 'none';
-
-    if (_returnToFollowing) {
-        _returnToFollowing = false;
-        switchDatacatViewMode('following');
-        return;
-    }
-
-    updateSortOptions();
-
-    loadCharacters(false);
+// A lookup replaced the grid: leave the scope if one was up, otherwise just repaint the listing.
+function leaveScopeOrReload() {
+    if (datacatBrowseMode === 'creator') view.clearCreatorScope();
+    else view.reload();
 }
 
 // ========================================
@@ -1594,26 +1567,8 @@ function doSearch() {
     const input = document.getElementById('datacatSearchInput');
     const val = (input?.value || '').trim();
     if (!val) {
-        // Clear MeiliSearch query if in janny mode and search is emptied
-        if (isJannySortMode(datacatSortMode) && meiliSearchQuery) {
-            meiliSearchQuery = '';
-            meiliCurrentPage = 1;
-            datacatCurrentOffset = 0;
-            loadCharacters(false);
-        }
-        // Clear Hampter query if in hampter mode and search is emptied
-        if (isHampterSortMode(datacatSortMode) && hampterSearchQuery) {
-            hampterSearchQuery = '';
-            hampterCurrentPage = 1;
-            loadCharacters(false);
-        }
-        // Clear native feed query if search is emptied
-        if (!isJannySortMode(datacatSortMode) && !isHampterSortMode(datacatSortMode)
-            && datacatSearchQuery) {
-            datacatSearchQuery = '';
-            datacatCurrentOffset = 0;
-            loadCharacters(false);
-        }
+        // an empty search works like the clear (x) button, which a phone doesn't show
+        clearSearchBox();
         return;
     }
 
@@ -1625,8 +1580,8 @@ function doSearch() {
     }
 
     // DataCat URL -> browse creator or look up character
-    try {
-        const url = new URL(val.startsWith('http') ? val : `https://${val}`);
+    const url = parseProviderUrl(val);
+    if (url) {
         if (/datacat\.run$/i.test(url.hostname)) {
             const charMatch = url.pathname.match(/\/characters?\/(?:[^/]+\/)*([a-f0-9-]{36})/i);
             if (charMatch) {
@@ -1657,29 +1612,34 @@ function doSearch() {
                 return;
             }
         }
-    } catch { /* not a URL */ }
-
-    // Text search in Hampter mode
-    if (isHampterSortMode(datacatSortMode)) {
-        hampterSearchQuery = val;
-        hampterCurrentPage = 1;
-        loadCharacters(false);
-        return;
     }
 
-    // Text search in MeiliSearch mode
-    if (isJannySortMode(datacatSortMode)) {
-        meiliSearchQuery = val;
-        meiliCurrentPage = 1;
-        datacatCurrentOffset = 0;
-        loadCharacters(false);
-        return;
+    // Typed words search everything, so they end a creator view first. Leaving the scope puts the
+    // earlier search back in the box; the words just typed win.
+    if (datacatBrowseMode === 'creator') {
+        view.clearCreatorScope({ reload: false });
+        if (input) input.value = val;
+        document.getElementById('datacatClearSearchBtn')?.classList.remove('hidden');
     }
+    if (isHampterSortMode(datacatSortMode)) hampterSearchQuery = val;
+    else if (isJannySortMode(datacatSortMode)) meiliSearchQuery = val;
+    else datacatSearchQuery = val; // DataCat's own feed search (names and creators)
+    view.reload();
+}
 
-    // Native text search on the DataCat feed (covers character and creator names)
-    datacatSearchQuery = val;
-    datacatCurrentOffset = 0;
-    loadCharacters(false);
+// Empty the search box (and leave a creator view): reload only when something was filtering.
+function clearSearchBox() {
+    const wasScoped = datacatBrowseMode === 'creator';
+    // leave the scope first: leaving restores the pre-scope search, which this then clears
+    if (wasScoped) view.clearCreatorScope({ reload: false });
+    const input = document.getElementById('datacatSearchInput');
+    if (input) input.value = '';
+    document.getElementById('datacatClearSearchBtn')?.classList.add('hidden');
+    const hadQuery = !!(datacatSearchQuery || meiliSearchQuery || hampterSearchQuery);
+    datacatSearchQuery = '';
+    meiliSearchQuery = '';
+    hampterSearchQuery = '';
+    if (wasScoped || hadQuery) view.reload();
 }
 
 // Resolve a creator name against the live feed: recent-public's search matches creator names
@@ -1707,16 +1667,14 @@ async function performDatacatCreatorSearch() {
     input.value = '';
 
     // URL detection
-    try {
-        const u = new URL(query.startsWith('http') ? query : `https://${query}`);
-        if (/datacat\.run$/i.test(u.hostname)) {
-            const creatorMatch = u.pathname.match(/\/creators?\/([a-f0-9-]{36})/i);
-            if (creatorMatch) {
-                browseCreator(creatorMatch[1]);
-                return;
-            }
+    const u = parseProviderUrl(query);
+    if (u && /datacat\.run$/i.test(u.hostname)) {
+        const creatorMatch = u.pathname.match(/\/creators?\/([a-f0-9-]{36})/i);
+        if (creatorMatch) {
+            browseCreator(creatorMatch[1]);
+            return;
         }
-    } catch { /* not a URL */ }
+    }
 
     const lowerQuery = query.toLowerCase();
 
@@ -1782,10 +1740,10 @@ async function fetchCharacterAndOpenPreview(characterId) {
         } else {
             showToast('Character not found on DataCat', 'error');
         }
-        clearCreatorFilter();
+        leaveScopeOrReload();
     } catch (e) {
         showToast(`Failed to look up character: ${e.message}`, 'error');
-        clearCreatorFilter();
+        leaveScopeOrReload();
     }
 }
 
@@ -1824,7 +1782,7 @@ async function lookupExternalCharacter(charId, originalUrl, source = 'janitor') 
         const character = await fetchDatacatCharacter(charId, source);
         if (character) {
             openPreviewModal(character);
-            clearCreatorFilter();
+            leaveScopeOrReload();
             return;
         }
     } catch { /* not found */ }
@@ -2085,13 +2043,13 @@ function updateInlineExtractionCTA(state, detail) {
         if (iconWrap) iconWrap.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin datacat-modal-extract-icon"></i>';
         if (message) message.textContent = 'Submitting extraction request...';
         if (hint) hint.textContent = '';
-        if (btn) btn.style.display = 'none';
+        if (btn) btn.hidden = true;
     } else if (state === 'extracting') {
         cta.classList.add('extracting');
         if (iconWrap) iconWrap.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin datacat-modal-extract-icon"></i>';
         if (message) message.textContent = 'Extraction in progress';
         if (hint) hint.textContent = detail || '';
-        if (btn) btn.style.display = 'none';
+        if (btn) btn.hidden = true;
     } else if (state === 'progress') {
         if (message) message.textContent = detail || 'Extracting...';
     } else if (state === 'done') {
@@ -2099,13 +2057,13 @@ function updateInlineExtractionCTA(state, detail) {
         if (iconWrap) iconWrap.innerHTML = '<i class="fa-solid fa-circle-check datacat-modal-extract-icon"></i>';
         if (message) message.textContent = 'Extraction complete!';
         if (hint) hint.textContent = 'Loading character...';
-        if (btn) btn.style.display = 'none';
+        if (btn) btn.hidden = true;
     } else if (state === 'error') {
         cta.classList.add('error');
         if (iconWrap) iconWrap.innerHTML = '<i class="fa-solid fa-triangle-exclamation datacat-modal-extract-icon"></i>';
         if (message) message.textContent = detail || 'Extraction failed';
         if (hint) hint.textContent = 'Try again or check back later.';
-        if (btn) { btn.disabled = false; btn.style.display = ''; btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-down"></i> Retry'; }
+        if (btn) { btn.disabled = false; btn.hidden = false; btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-down"></i> Retry'; }
     }
 }
 
@@ -2367,50 +2325,20 @@ function updateFollowButton(creatorId, source = datacatCreatorSource) {
         btn.innerHTML = '<i class="fa-regular fa-heart"></i> <span>Follow</span>';
         btn.title = 'Follow this creator';
     }
-    btn.style.display = '';
+    btn.hidden = false;
 }
 
-async function switchDatacatViewMode(mode) {
-    datacatViewMode = mode;
+// Browse / Following: Sigma's view modes (BrowseView.switchViewMode) do the switch and the load.
+function switchDatacatViewMode(mode) {
+    return view.switchViewMode(mode);
+}
 
-    document.querySelectorAll('.browse-view-btn[data-datacat-view]').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.datacatView === mode);
-    });
-
-    updateSourceFilterVisibility();
-
-    const browseSection = document.getElementById('datacatBrowseSection');
-    const followingSection = document.getElementById('datacatFollowingSection');
-
+// The chrome each mode shows: its own sort select.
+function setDatacatModeChrome(mode) {
     const browseSortEl = document.getElementById('datacatSortSelect');
     const followingSortEl = document.getElementById('datacatFollowingSortSelect');
-    const bsTarget = browseSortEl?._customSelect?.container || browseSortEl;
-    const fsTarget = followingSortEl?._customSelect?.container || followingSortEl;
-
-    if (mode === 'browse') {
-        browseSection?.classList.remove('hidden');
-        followingSection?.classList.add('hidden');
-
-        if (bsTarget) bsTarget.classList.remove('hidden');
-        if (fsTarget) fsTarget.classList.add('hidden');
-
-        if (datacatCharacters.length === 0) {
-            loadCharacters(false);
-        }
-
-    } else if (mode === 'following') {
-        browseSection?.classList.add('hidden');
-        followingSection?.classList.remove('hidden');
-
-        if (bsTarget) bsTarget.classList.add('hidden');
-        if (fsTarget) fsTarget.classList.remove('hidden');
-
-        if (datacatFollowingCharacters.length === 0) {
-            loadFollowingCharacters();
-        } else {
-            renderFollowing();
-        }
-    }
+    (browseSortEl?._customSelect?.container || browseSortEl)?.classList.toggle('hidden', mode !== 'browse');
+    (followingSortEl?._customSelect?.container || followingSortEl)?.classList.toggle('hidden', mode === 'browse');
 }
 
 // Read the account's full followed-creator list (both sources, paginated),
@@ -2574,7 +2502,7 @@ async function loadFollowingCharacters(forceRefresh = false) {
                 title: 'Error loading timeline',
                 view: 'timeline',
                 flags: { nsfw: datacatNsfwEnabled },
-                retry: () => loadFollowingCharacters(true),
+                retry: () => view.reload({ force: true }),
             });
         }
     } finally {
@@ -2637,7 +2565,7 @@ function _handleFollowingCardClick(e) {
         e.stopPropagation();
         const creatorId = authorLink.dataset.creatorId;
         if (creatorId) {
-            switchDatacatViewMode('browse');
+            // no switch to Browse here: the creator scope does it and remembers to come back
             const card = authorLink.closest('.browse-card');
             const charId = card?.dataset?.datacatId;
             const hit = charId ? datacatFollowingCharacters.find(c => String(getCharId(c)) === charId) : null;
@@ -2797,13 +2725,13 @@ function openPreviewModal(hit) {
     datacatLastCreatorNotes = '';
     if (creatorNotesSection && creatorNotesEl) {
         cleanupCreatorNotesContainer(creatorNotesEl);
-        creatorNotesSection.style.display = 'block';
+        creatorNotesSection.hidden = false;
         creatorNotesEl.innerHTML = skeletonLines(2);
     }
 
     // Definition sections: all hidden, single loading indicator shown
     const defLoading = document.getElementById('datacatCharDefinitionLoading');
-    if (defLoading) defLoading.style.display = 'block';
+    if (defLoading) defLoading.hidden = false;
     const descSection = document.getElementById('datacatCharDescriptionSection');
     const descEl = document.getElementById('datacatCharDescription');
     const scenarioSection = document.getElementById('datacatCharScenarioSection');
@@ -2813,29 +2741,26 @@ function openPreviewModal(hit) {
     const firstMsgSection = document.getElementById('datacatCharFirstMsgSection');
     const firstMsgEl = document.getElementById('datacatCharFirstMsg');
     // Body sections stay hidden until fetch resolves; defLoading covers the wait.
-    if (descSection) descSection.style.display = 'none';
-    if (scenarioSection) scenarioSection.style.display = 'none';
-    if (mesExampleSection) mesExampleSection.style.display = 'none';
-    if (firstMsgSection) firstMsgSection.style.display = 'none';
+    hideSections(['datacatCharDescriptionSection', 'datacatCharScenarioSection', 'datacatCharMesExampleSection', 'datacatCharFirstMsgSection']);
 
     // Hide alt greetings + greetings stat until download data arrives
     const altGreetingsSection = document.getElementById('datacatCharAltGreetingsSection');
-    if (altGreetingsSection) altGreetingsSection.style.display = 'none';
+    if (altGreetingsSection) altGreetingsSection.hidden = true;
     const greetingsStat = document.getElementById('datacatCharGreetingsStat');
-    if (greetingsStat) greetingsStat.style.display = 'none';
+    if (greetingsStat) greetingsStat.hidden = true;
     CoreAPI.setBrowseAltGreetings([]);
 
     // Hide linked-lorebooks section + stat until detail fetch reveals scripts
     const lorebooksSection = document.getElementById('datacatCharLorebooksSection');
-    if (lorebooksSection) lorebooksSection.style.display = 'none';
+    if (lorebooksSection) lorebooksSection.hidden = true;
     const lorebookStat = document.getElementById('datacatCharLorebookStat');
-    if (lorebookStat) lorebookStat.style.display = 'none';
+    if (lorebookStat) lorebookStat.hidden = true;
     const lorebooksList = document.getElementById('datacatCharLorebooksList');
     if (lorebooksList) lorebooksList.innerHTML = '';
 
     // Hide gallery until detail fetch reveals saucepan portraits
     const gallerySection = document.getElementById('datacatCharGallerySection');
-    if (gallerySection) gallerySection.style.display = 'none';
+    if (gallerySection) gallerySection.hidden = true;
     const galleryGrid = document.getElementById('datacatCharGalleryGrid');
     if (galleryGrid) galleryGrid.innerHTML = '';
     const galleryLabel = document.getElementById('datacatCharGalleryLabel');
@@ -2900,7 +2825,7 @@ async function fetchAndPopulateDetails(hit, token) {
         const hideIds = ['datacatCharScenarioSection', 'datacatCharFirstMsgSection', 'datacatCharMesExampleSection'];
         for (const id of hideIds) {
             const el = document.getElementById(id);
-            if (el) el.style.display = 'none';
+            if (el) el.hidden = true;
         }
         // No extraction means hit.description is all the creator-blurb we'll ever get.
         const immediateDesc = (hit.description || '').trim();
@@ -2908,18 +2833,18 @@ async function fetchAndPopulateDetails(hit, token) {
         const ctaNotesEl = document.getElementById('datacatCharCreatorNotes');
         if (ctaNotesSection && ctaNotesEl) {
             if (immediateDesc) {
-                ctaNotesSection.style.display = 'block';
+                ctaNotesSection.hidden = false;
                 datacatLastCreatorNotes = immediateDesc;
                 if (!ctaNotesEl.querySelector('iframe')) ctaNotesEl.innerHTML = skeletonLines(3);
                 deferCall(ctaNotesEl, () => renderCreatorNotesSecure(immediateDesc, name, ctaNotesEl));
             } else {
-                ctaNotesSection.style.display = 'none';
+                ctaNotesSection.hidden = true;
                 cleanupCreatorNotesContainer(ctaNotesEl);
             }
         }
         const descSection = document.getElementById('datacatCharDescriptionSection');
         const descEl = document.getElementById('datacatCharDescription');
-        if (descSection) descSection.style.display = 'block';
+        if (descSection) descSection.hidden = false;
         if (descEl) descEl.innerHTML = `
             ${locked ? renderLockedDefBanner() : ''}
             <div class="datacat-modal-extract-cta">
@@ -2957,7 +2882,7 @@ async function fetchAndPopulateDetails(hit, token) {
 
         // Hide the loading indicator
         const defLoading = document.getElementById('datacatCharDefinitionLoading');
-        if (defLoading) defLoading.style.display = 'none';
+        if (defLoading) defLoading.hidden = true;
 
         if (!character) {
             const saucepanDetail = await saucepanDetailPromise;
@@ -3028,7 +2953,7 @@ async function fetchAndPopulateDetails(hit, token) {
         if (descSection) {
             const descEl = document.getElementById('datacatCharDescription');
             if (personality && canPaintBody) {
-                descSection.style.display = 'block';
+                descSection.hidden = false;
                 if (descEl) {
                     // locked banner stays app-side; the definition body renders in the contained iframe
                     cleanupCreatorNotesContainer(descEl);
@@ -3038,10 +2963,10 @@ async function fetchAndPopulateDetails(hit, token) {
                     renderCardHtmlSecure(personality, name, descBody);
                 }
             } else if (showLockedBanner) {
-                descSection.style.display = 'block';
+                descSection.hidden = false;
                 if (descEl) descEl.innerHTML = renderLockedDefBanner();
             } else {
-                descSection.style.display = 'none';
+                descSection.hidden = true;
                 if (descEl) descEl.innerHTML = '';
             }
         }
@@ -3049,22 +2974,22 @@ async function fetchAndPopulateDetails(hit, token) {
         const scenarioSection = document.getElementById('datacatCharScenarioSection');
         const scenarioEl = document.getElementById('datacatCharScenario');
         if (scenarioSection && scenario && canPaintBody) {
-            scenarioSection.style.display = 'block';
+            scenarioSection.hidden = false;
             if (scenarioEl) deferRender(scenarioEl, () => safePurify(formatRichText(scenario, name, true), BROWSE_PURIFY_CONFIG));
         } else if (scenarioSection) {
-            scenarioSection.style.display = 'none';
+            scenarioSection.hidden = true;
         }
 
         const firstMsgSection = document.getElementById('datacatCharFirstMsgSection');
         const firstMsgEl = document.getElementById('datacatCharFirstMsg');
         if (firstMsgSection && firstMessage && canPaintBody) {
-            firstMsgSection.style.display = 'block';
+            firstMsgSection.hidden = false;
             if (firstMsgEl) {
                 deferRender(firstMsgEl, () => safePurify(formatRichText(firstMessage, name, true), BROWSE_PURIFY_CONFIG));
                 firstMsgEl.dataset.fullContent = firstMessage;
             }
         } else if (firstMsgSection) {
-            firstMsgSection.style.display = 'none';
+            firstMsgSection.hidden = true;
         }
 
         // Silently update stats values if full character has better data
@@ -3093,13 +3018,13 @@ async function fetchAndPopulateDetails(hit, token) {
         const creatorNotesEl = document.getElementById('datacatCharCreatorNotes');
         if (fullCreatorNotes && fullCreatorNotes !== datacatLastCreatorNotes) {
             datacatLastCreatorNotes = fullCreatorNotes;
-            if (creatorNotesSection) creatorNotesSection.style.display = 'block';
+            if (creatorNotesSection) creatorNotesSection.hidden = false;
             if (creatorNotesEl) {
                 if (!creatorNotesEl.querySelector('iframe')) creatorNotesEl.innerHTML = skeletonLines(3);
                 deferCall(creatorNotesEl, () => renderCreatorNotesSecure(fullCreatorNotes, name, creatorNotesEl));
             }
         } else if (!fullCreatorNotes && !datacatLastCreatorNotes) {
-            if (creatorNotesSection) creatorNotesSection.style.display = 'none';
+            if (creatorNotesSection) creatorNotesSection.hidden = true;
             if (creatorNotesEl) creatorNotesEl.innerHTML = '';
         }
 
@@ -3128,7 +3053,7 @@ async function fetchAndPopulateDetails(hit, token) {
             const galleryGrid = document.getElementById('datacatCharGalleryGrid');
             const galleryLabel = document.getElementById('datacatCharGalleryLabel');
             if (gallerySection && galleryGrid) {
-                gallerySection.style.display = 'block';
+                gallerySection.hidden = false;
                 if (galleryLabel) galleryLabel.textContent = `(${portraits.length})`;
                 galleryGrid.innerHTML = portraits.map(p => {
                     const url = p?.image?.highres_url;
@@ -3173,7 +3098,7 @@ async function fetchAndPopulateDetails(hit, token) {
                 if (shouldOverwriteDesc) {
                     const ds = document.getElementById('datacatCharDescriptionSection');
                     const de = document.getElementById('datacatCharDescription');
-                    if (ds) ds.style.display = 'block';
+                    if (ds) ds.hidden = false;
                     if (de) {
                         cleanupCreatorNotesContainer(de);
                         de.innerHTML = showLockedBanner ? renderLockedDefBanner() : '';
@@ -3185,13 +3110,13 @@ async function fetchAndPopulateDetails(hit, token) {
                 if (d.scenario && !useRecoveryAsAuthority && (needSaucepanFallback || !scenario || d.scenario !== scenario)) {
                     const ss = document.getElementById('datacatCharScenarioSection');
                     const se = document.getElementById('datacatCharScenario');
-                    if (ss) ss.style.display = 'block';
+                    if (ss) ss.hidden = false;
                     if (se) deferRender(se, () => safePurify(formatRichText(d.scenario, name, true), BROWSE_PURIFY_CONFIG));
                 }
                 if (d.first_mes && !useRecoveryAsAuthority && (needSaucepanFallback || !firstMessage || d.first_mes !== firstMessage)) {
                     const fs = document.getElementById('datacatCharFirstMsgSection');
                     const fe = document.getElementById('datacatCharFirstMsg');
-                    if (fs) fs.style.display = 'block';
+                    if (fs) fs.hidden = false;
                     if (fe) {
                         deferRender(fe, () => safePurify(formatRichText(d.first_mes, name, true), BROWSE_PURIFY_CONFIG));
                         fe.dataset.fullContent = d.first_mes;
@@ -3204,11 +3129,11 @@ async function fetchAndPopulateDetails(hit, token) {
             const mesSection = document.getElementById('datacatCharMesExampleSection');
             const mesEl = document.getElementById('datacatCharMesExample');
             if (mesExample && mesSection && mesEl) {
-                mesSection.style.display = 'block';
+                mesSection.hidden = false;
                 deferRender(mesEl, () => safePurify(formatRichText(mesExample, name, true), BROWSE_PURIFY_CONFIG));
                 mesEl.dataset.fullContent = mesExample;
             } else if (mesSection) {
-                mesSection.style.display = 'none';
+                mesSection.hidden = true;
             }
 
             renderAltGreetings(d?.alternate_greetings, name);
@@ -3217,7 +3142,7 @@ async function fetchAndPopulateDetails(hit, token) {
         debugLog('[DatacatBrowse] Detail fetch error:', err);
         if (token === datacatDetailFetchToken) {
             const defLoading = document.getElementById('datacatCharDefinitionLoading');
-            if (defLoading) defLoading.style.display = 'none';
+            if (defLoading) defLoading.hidden = true;
             updateDatacatModalFolderControl(charId, {
                 ...hit,
                 isFullyExtractedInDb: false,
@@ -3241,10 +3166,10 @@ function renderDatacatLorebooks(scripts) {
         : [];
 
     if (lorebooks.length === 0) {
-        section.style.display = 'none';
+        section.hidden = true;
         listEl.innerHTML = '';
         if (countEl) countEl.textContent = '';
-        if (stat) stat.style.display = 'none';
+        if (stat) stat.hidden = true;
         return;
     }
 
@@ -3258,7 +3183,7 @@ function renderDatacatLorebooks(scripts) {
             : 'Some of these lorebooks are private or content-locked and cannot be downloaded through Character Library.');
 
     if (stat) {
-        stat.style.display = 'flex';
+        stat.hidden = false;
         const label = lorebooks.length === 1 ? 'lorebook' : 'lorebooks';
         stat.innerHTML = `<i class="fa-solid fa-book"></i> <span id="datacatCharLorebookCount">${lorebooks.length}</span> ${label}`;
         stat.title = noneDownloadable || `Public lorebooks are downloaded as embedded character_book.`;
@@ -3269,14 +3194,14 @@ function renderDatacatLorebooks(scripts) {
     const noteText = document.getElementById('datacatCharLorebooksNoteText');
     if (note && noteText) {
         if (!noneDownloadable) {
-            note.style.display = 'none';
+            note.hidden = true;
         } else {
-            note.style.display = '';
+            note.hidden = false;
             noteText.textContent = noneDownloadable;
         }
     }
 
-    section.style.display = 'block';
+    section.hidden = false;
     listEl.innerHTML = lorebooks.map(s => {
         const title = escapeHtml(s.title || 'Untitled lorebook');
         const author = s.user_name ? `<span class="datacat-lorebook-author">by @${escapeHtml(s.user_name)}</span>` : '';
@@ -3315,15 +3240,15 @@ function renderAltGreetings(greetings, charName) {
     const greetingsCountEl = document.getElementById('datacatCharGreetingsCount');
 
     if (!Array.isArray(greetings) || greetings.length === 0) {
-        section.style.display = 'none';
+        section.hidden = true;
         listEl.innerHTML = '';
         if (countEl) countEl.textContent = '';
-        if (greetingsStat) greetingsStat.style.display = 'none';
+        if (greetingsStat) greetingsStat.hidden = true;
         CoreAPI.setBrowseAltGreetings([]);
         return;
     }
 
-    if (greetingsStat) greetingsStat.style.display = 'flex';
+    if (greetingsStat) greetingsStat.hidden = false;
     if (greetingsCountEl) greetingsCountEl.textContent = String(greetings.length + 1);
 
     const buildPreview = (text) => {
@@ -3332,7 +3257,7 @@ function renderAltGreetings(greetings, charName) {
         return cleaned.length > 90 ? `${cleaned.slice(0, 87)}...` : cleaned;
     };
 
-    section.style.display = 'block';
+    section.hidden = false;
     listEl.innerHTML = greetings.map((greeting, idx) => {
         const label = `#${idx + 1}`;
         const preview = escapeHtml(buildPreview(greeting));
@@ -3454,33 +3379,6 @@ async function importCharacter(charData) {
             };
         },
     });
-}
-
-function markCardAsImported(charId) {
-    for (const gridId of ['datacatGrid', 'datacatFollowingGrid']) {
-        const grid = document.getElementById(gridId);
-        if (!grid) continue;
-        const card = grid.querySelector(`[data-datacat-id="${CSS.escape(String(charId))}"]`);
-        if (!card) continue;
-        card.classList.add('in-library');
-        card.classList.remove('possible-library');
-        // Use :not(-tl) so we don't grab the top-left source badge container,
-        // which shares the .browse-feature-badges base class.
-        let badgesEl = card.querySelector('.browse-feature-badges:not(.browse-feature-badges-tl)');
-        if (!badgesEl) {
-            const imgWrap = card.querySelector('.browse-card-image');
-            if (imgWrap) {
-                imgWrap.insertAdjacentHTML('beforeend', '<div class="browse-feature-badges"></div>');
-                badgesEl = imgWrap.querySelector('.browse-feature-badges:not(.browse-feature-badges-tl)');
-            }
-        }
-        if (badgesEl) {
-            badgesEl.querySelector('.possible-library')?.remove();
-            if (!badgesEl.querySelector('.in-library')) {
-                badgesEl.insertAdjacentHTML('afterbegin', '<span class="browse-feature-badge in-library" title="In Your Library"><i class="fa-solid fa-check"></i></span>');
-            }
-        }
-    }
 }
 
 // ========================================
@@ -3611,42 +3509,12 @@ function initDatacatView() {
         if (e.key === 'Enter') performDatacatCreatorSearch();
     });
     on('datacatCreatorSearchBtn', 'click', () => performDatacatCreatorSearch());
-    on('datacatClearSearchBtn', 'click', () => {
-        const input = document.getElementById('datacatSearchInput');
-        const clearBtn = document.getElementById('datacatClearSearchBtn');
-        if (input) input.value = '';
-        if (clearBtn) clearBtn.classList.add('hidden');
-        if (datacatBrowseMode === 'creator') clearCreatorFilter();
-        if (isHampterSortMode(datacatSortMode) && hampterSearchQuery) {
-            hampterSearchQuery = '';
-            hampterCurrentPage = 1;
-            loadCharacters(false);
-        }
-        if (isJannySortMode(datacatSortMode) && meiliSearchQuery) {
-            meiliSearchQuery = '';
-            meiliCurrentPage = 1;
-            datacatCurrentOffset = 0;
-            loadCharacters(false);
-        }
-        if (!isJannySortMode(datacatSortMode) && !isHampterSortMode(datacatSortMode)
-            && datacatSearchQuery) {
-            datacatSearchQuery = '';
-            datacatCurrentOffset = 0;
-            loadCharacters(false);
-        }
-    });
+    on('datacatClearSearchBtn', 'click', () => clearSearchBox());
 
     // Load More
-    on('datacatLoadMoreBtn', 'click', () => {
-        datacatAutoTopUps = 0;
-        datacatTopUpVisible = 0;
-        advanceDatacatPage();
-    });
-
-    on('datacatFollowingLoadMoreBtn', 'click', () => {
-        datacatFollowingDisplayLimit += 60;
-        renderFollowing(true);
-    });
+    // Load More: the next page through Sigma's reload, so a creator view keeps its creator
+    on('datacatLoadMoreBtn', 'click', () => view.reload({ append: true }));
+    on('datacatFollowingLoadMoreBtn', 'click', () => view.reload({ append: true }));
 
     // NSFW toggle
     on('datacatNsfwToggle', 'click', () => {
@@ -3660,7 +3528,7 @@ function initDatacatView() {
             if (g) renderSkeletonGrid(g);
             requestAnimationFrame(() => renderFollowing());
         } else {
-            loadCharacters(false);
+            view.reload();
         }
     });
     updateNsfwToggle();
@@ -3688,7 +3556,7 @@ function initDatacatView() {
         if (datacatViewMode === 'following') renderFollowing();
         else if (f.key === 'onlyYours') {
             resetDatacatYoursPagination();
-            loadCharacters(false);
+            view.reload();
         } else renderGrid(datacatCharacters, false);
     }, { badge: updateDatacatFiltersButtonState });
 
@@ -3704,7 +3572,7 @@ function initDatacatView() {
         if (!select || !datacatFeatureState.onlyYours) return;
         datacatYoursFolderSel = normalizeDatacatYoursFolderSelection(select.value, datacatYoursFoldersCache);
         resetDatacatYoursPagination();
-        loadCharacters(false);
+        view.reload();
     });
 
     // Sort mode
@@ -3734,7 +3602,7 @@ function initDatacatView() {
             else loadFacetedTags();
         }
         updateSourceFilterVisibility();
-        loadCharacters(false);
+        view.reload();
     });
 
     // Creator banner sort
@@ -3744,24 +3612,12 @@ function initDatacatView() {
         datacatCreatorSortMode = el.value;
         const mainSort = document.getElementById('datacatSortSelect');
         if (mainSort) mainSort.value = el.value;
-        datacatCurrentOffset = 0;
-        loadCharacters(false);
+        view.reload();
     });
 
     // Refresh
-    on('datacatRefreshBtn', 'click', () => {
-        if (datacatViewMode === 'following') {
-            datacatFollowingCharacters = [];
-            datacatFollowingDisplayLimit = 60;
-            loadFollowingCharacters(true);
-        } else {
-            datacatCurrentOffset = 0;
-            datacatFreshLimit24 = 80;
-            datacatFreshLimitWeek = 20;
-            hampterCurrentPage = 1;
-            loadCharacters(false);
-        }
-    });
+    // Refresh: Sigma reloads whichever mode is showing, from scratch
+    on('datacatRefreshBtn', 'click', () => view.reload({ force: true }));
 
     // Clear creator filter
     on('datacatClearCreatorBtn', 'click', () => clearCreatorFilter());
@@ -3802,8 +3658,7 @@ function initDatacatView() {
             refreshTagCounts();
         }
         updateTagsButton();
-        datacatCurrentOffset = 0;
-        loadCharacters(false);
+        view.reload();
     });
 
     // Tags search input: filter the current rendered list
@@ -3827,10 +3682,8 @@ function initDatacatView() {
     document.querySelectorAll('.browse-view-btn[data-datacat-view]').forEach(btn => {
         btn.addEventListener('click', () => {
             const mode = btn.dataset.datacatView;
-            if (mode && mode !== datacatViewMode) {
-                switchDatacatViewMode(mode);
-                _returnToFollowing = false;
-            }
+            // Sigma's switch also drops a pending "back to Following" from a creator view
+            if (mode && mode !== datacatViewMode) switchDatacatViewMode(mode);
         });
     });
 
@@ -3988,6 +3841,56 @@ export function isCreatorBannerOpen() {
 export { closePreviewModal, clearCreatorFilter };
 
 // ========================================
+// DATACAT SESSION START (the first load of either mode waits for it)
+// ========================================
+
+let dcPluginCheck = null;      // the server-module check init() starts
+let dcAccountRestore = null;   // the signed-in check init() starts
+let dcSessionStarted = false;  // an anonymous DataCat session is up
+
+function renderPluginMissing(grid) {
+    if (!grid) return;
+    grid.innerHTML = `
+        <div class="browse-empty-state is-narrow">
+            <i class="fa-solid fa-plug-circle-xmark browse-empty-icon is-warn"></i>
+            <p class="browse-empty-lead">The <strong>DataCat Plus</strong> server module is not responding.</p>
+            <p class="u-mt-sm">Verify that DataCat Plus is enabled and the Sigma server is running.</p>
+        </div>
+    `;
+}
+
+// Start the session if it isn't up; true when it is.
+async function ensureDcSession() {
+    if (dcSessionStarted) return true;
+    if (!(await (dcPluginCheck || checkDcPluginAvailable()))) return false;
+    dcSessionStarted = !!(await initDcSession(false));
+    return dcSessionStarted;
+}
+
+// Browse's first load: start the session, then the page; a failure shows Sigma's retryable error.
+async function startDcSession() {
+    const grid = document.getElementById('datacatGrid');
+    if (grid) renderSkeletonGrid(grid);
+    if (!(await (dcPluginCheck || checkDcPluginAvailable()))) {
+        renderPluginMissing(document.getElementById('datacatGrid'));
+        return;
+    }
+    if (!(await ensureDcSession())) {
+        renderBrowseError(document.getElementById('datacatGrid'), {
+            provider: PROVIDER_ID,
+            error: new Error('Failed to initialize a DataCat session (/dc-init returned no token)'),
+            message: 'Failed to initialize a DataCat session. DataCat may be temporarily unavailable.',
+            retry: () => view.reload({ force: true }),
+        });
+        return;
+    }
+    await loadCharacters(false);
+    // the collection cache waits for the signed-in check
+    await dcAccountRestore;
+    if (isDatacatYoursSyncEnabled()) preloadDatacatFolderCache();
+}
+
+// ========================================
 // BROWSE VIEW CLASS
 // ========================================
 
@@ -4108,9 +4011,8 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
         return true;
     }
 
+    // the creator scope switches to Browse and brings you back to Following when you leave it
     browseCreatorFromManager(creator) {
-        switchDatacatViewMode('browse');
-        _returnToFollowing = true;
         const source = creator.source || 'datacat';
         if (source === 'saucepan') {
             browseCreator(creator.id, { source: 'saucepan', handle: creator.handle || creator.name, name: creator.name });
@@ -4277,7 +4179,7 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                         <select id="datacatCreatorSortSelect" class="glass-select datacat-creator-sort-select" title="Sort creator's characters">
                             ${CREATOR_SORT_OPTIONS.map(o => `<option value="${o.value}" data-icon="${o.icon}">${o.label}</option>`).join('')}
                         </select>
-                        <button id="datacatFollowCreatorBtn" class="glass-btn" title="Follow this creator" style="display: none;">
+                        <button id="datacatFollowCreatorBtn" class="glass-btn" title="Follow this creator" hidden>
                             <i class="fa-regular fa-heart"></i> <span>Follow</span>
                         </button>
                         <button id="datacatClearCreatorBtn" class="glass-btn icon-only" title="Clear creator filter">
@@ -4389,11 +4291,11 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                             <i class="fa-solid fa-text-width"></i>
                             <span id="datacatCharTokens">0</span> tokens
                         </div>
-                        <div class="browse-stat" id="datacatCharGreetingsStat" style="display: none;">
+                        <div class="browse-stat" id="datacatCharGreetingsStat" hidden>
                             <i class="fa-solid fa-comment-dots"></i>
                             <span id="datacatCharGreetingsCount">0</span> greetings
                         </div>
-                        <div class="browse-stat" id="datacatCharLorebookStat" style="display: none;">
+                        <div class="browse-stat" id="datacatCharLorebookStat" hidden>
                             <i class="fa-solid fa-book"></i>
                             <span id="datacatCharLorebookCount">0</span> lorebook
                         </div>
@@ -4406,7 +4308,7 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 </div>
 
                 <!-- Creator's Notes -->
-                <div class="browse-char-section" id="datacatCharCreatorNotesSection" style="display: none;">
+                <div class="browse-char-section" id="datacatCharCreatorNotesSection" hidden>
                     <h3 class="browse-section-title" data-section="datacatCharCreatorNotes" data-label="Creator's Notes" data-icon="fa-solid fa-feather-pointed" title="Click to expand">
                         <i class="fa-solid fa-feather-pointed"></i> Creator's Notes
                     </h3>
@@ -4414,12 +4316,12 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 </div>
 
                 <!-- Definition loading indicator -->
-                <div id="datacatCharDefinitionLoading" class="browse-char-section" style="display: none;">
+                <div id="datacatCharDefinitionLoading" class="browse-char-section" hidden>
                     <div style="color: var(--text-secondary, #888); padding: 8px 0;"><i class="fa-solid fa-spinner fa-spin"></i> Loading character definition...</div>
                 </div>
 
                 <!-- Description (personality field) -->
-                <div class="browse-char-section" id="datacatCharDescriptionSection" style="display: none;">
+                <div class="browse-char-section" id="datacatCharDescriptionSection" hidden>
                     <h3 class="browse-section-title" data-section="datacatCharDescription" data-label="Description" data-icon="fa-solid fa-scroll" title="Click to expand">
                         <i class="fa-solid fa-scroll"></i> Description
                     </h3>
@@ -4427,7 +4329,7 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 </div>
 
                 <!-- Scenario -->
-                <div class="browse-char-section" id="datacatCharScenarioSection" style="display: none;">
+                <div class="browse-char-section" id="datacatCharScenarioSection" hidden>
                     <h3 class="browse-section-title" data-section="datacatCharScenario" data-label="Scenario" data-icon="fa-solid fa-theater-masks" title="Click to expand">
                         <i class="fa-solid fa-theater-masks"></i> Scenario
                     </h3>
@@ -4435,7 +4337,7 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 </div>
 
                 <!-- Example Messages -->
-                <div class="browse-char-section browse-section-collapsed" id="datacatCharMesExampleSection" style="display: none;">
+                <div class="browse-char-section browse-section-collapsed" id="datacatCharMesExampleSection" hidden>
                     <h3 class="browse-section-title" data-section="datacatCharMesExample" data-label="Example Messages" data-icon="fa-solid fa-comments" title="Click to expand">
                         <i class="fa-solid fa-comments"></i> Example Messages
                         <span class="browse-section-inline-toggle" title="Toggle inline"><i class="fa-solid fa-chevron-down"></i></span>
@@ -4444,7 +4346,7 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 </div>
 
                 <!-- First Message -->
-                <div class="browse-char-section" id="datacatCharFirstMsgSection" style="display: none;">
+                <div class="browse-char-section" id="datacatCharFirstMsgSection" hidden>
                     <h3 class="browse-section-title" data-section="datacatCharFirstMsg" data-label="First Message" data-icon="fa-solid fa-message" title="Click to expand">
                         <i class="fa-solid fa-message"></i> First Message
                     </h3>
@@ -4452,7 +4354,7 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 </div>
 
                 <!-- Alternate Greetings -->
-                <div class="browse-char-section" id="datacatCharAltGreetingsSection" style="display: none;">
+                <div class="browse-char-section" id="datacatCharAltGreetingsSection" hidden>
                     <h3 class="browse-section-title" data-section="browseAltGreetings" data-label="Alternate Greetings" data-icon="fa-solid fa-comments" title="Click to expand">
                         <i class="fa-solid fa-comments"></i> Alternate Greetings <span class="browse-section-count" id="datacatCharAltGreetingsCount"></span>
                     </h3>
@@ -4460,12 +4362,12 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 </div>
 
                 <!-- Linked Lorebooks (public lorebooks are imported as character_book; private ones are metadata only) -->
-                <div class="browse-char-section" id="datacatCharLorebooksSection" style="display: none;">
+                <div class="browse-char-section" id="datacatCharLorebooksSection" hidden>
                     <h3 class="browse-section-title" data-section="datacatCharLorebooks" data-label="Linked Lorebooks" data-icon="fa-solid fa-book" title="Click to expand">
                         <i class="fa-solid fa-book"></i> Linked Lorebooks <span class="browse-section-count" id="datacatCharLorebooksCount"></span>
                     </h3>
                     <div id="datacatCharLorebooks">
-                        <p class="datacat-lorebooks-note" id="datacatCharLorebooksNote" style="display: none;">
+                        <p class="datacat-lorebooks-note" id="datacatCharLorebooksNote" hidden>
                             <i class="fa-solid fa-circle-info"></i>
                             <span id="datacatCharLorebooksNoteText"></span>
                         </p>
@@ -4474,7 +4376,7 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 </div>
 
                 <!-- Gallery (Saucepan portraits) -->
-                <div class="browse-char-section" id="datacatCharGallerySection" style="display: none;">
+                <div class="browse-char-section" id="datacatCharGallerySection" hidden>
                     <h3 class="browse-section-title" data-section="datacatCharGalleryGrid" data-label="Gallery" data-icon="fa-solid fa-images" title="Click to expand">
                         <i class="fa-solid fa-images"></i> Gallery <span class="browse-section-count" id="datacatCharGalleryLabel"></span>
                     </h3>
@@ -4496,75 +4398,26 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
         return datacatHasMore && !datacatIsLoading && datacatViewMode === 'browse';
     }
 
-    loadMore() {
-        if (datacatViewMode === 'following') {
-            datacatFollowingDisplayLimit += 60;
-            renderFollowing(true);
-            return;
-        }
-        datacatAutoTopUps = 0;
-        datacatTopUpVisible = 0;
-        return advanceDatacatPage();
-    }
-
     init() {
         super.init();
         loadFollowedCreators();
-        this.buildLocalLibraryLookup();
         initDatacatView();
         const grid = document.getElementById('datacatGrid');
         if (grid) {
             this.observeImages(grid);
-            // Show spinner immediately so the user doesn't see a blank grid
-            // while the async cl-helper / session checks below are in flight.
+            // a spinner at once, while the server-module check and the session start run
             renderSkeletonGrid(grid);
         }
-
-        // Check DataCat Plus server, restore server-side account status, auto-init session, then load
-        checkDcPluginAvailable().then(async ok => {
-            if (!ok) {
-                const g = document.getElementById('datacatGrid');
-                if (g) g.innerHTML = `
-                    <div class="browse-empty-state is-narrow">
-                        <i class="fa-solid fa-plug-circle-xmark browse-empty-icon is-warn"></i>
-                        <p class="browse-empty-lead">The <strong>DataCat Plus</strong> server module is not responding.</p>
-                        <p class="u-mt-sm">Verify that DataCat Plus is enabled and the Sigma server is running.</p>
-                    </div>
-                `;
-                return;
-            }
-
-            // Ask the server whether this Sigma user has an active DataCat account session.
-            // Best-effort and non-blocking -- the browse grid below uses the anonymous session.
-            const accountRestorePromise = restoreDatacatAccount().then(res => {
-                const loggedIn = !!(res?.ok || res?.valid || res?.loggedIn);
-                setDatacatAccountLoggedIn(loggedIn);
-                return res;
-            }).catch(() => {
-                setDatacatAccountLoggedIn(false);
-                return null;
-            });
-
-            const bootstrapDcSession = async () => {
-                const g = document.getElementById('datacatGrid');
-                if (g) renderSkeletonGrid(g);
-                const token = await initDcSession(false);
-                if (token) {
-                    loadCharacters(false);
-                    await accountRestorePromise;
-                    if (isDatacatYoursSyncEnabled()) {
-                        preloadDatacatFolderCache();
-                    }
-                } else {
-                    renderBrowseError(document.getElementById('datacatGrid'), {
-                        provider: PROVIDER_ID,
-                        error: new Error('Failed to initialize a DataCat session (/dc-init returned no token)'),
-                        message: 'Failed to initialize a DataCat session. DataCat may be temporarily unavailable.',
-                        retry: bootstrapDcSession,
-                    });
-                }
-            };
-            await bootstrapDcSession();
+        // no first load here: Sigma's activation dispatches the current mode's load, which
+        // starts the DataCat session first (startDcSession)
+        dcPluginCheck = checkDcPluginAvailable().catch(() => false);
+        dcAccountRestore = dcPluginCheck.then(ok => (ok ? restoreDatacatAccount() : null)).then(res => {
+            // best-effort: browsing runs on the anonymous session meanwhile
+            setDatacatAccountLoggedIn(!!(res?.ok || res?.valid || res?.loggedIn));
+            return res;
+        }).catch(() => {
+            setDatacatAccountLoggedIn(false);
+            return null;
         });
     }
 
@@ -4574,9 +4427,8 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
     }
 
     applyDefaults(defaults) {
-        if (defaults.view === 'following') {
-            switchDatacatViewMode('following');
-        }
+        // Sigma applies the view (Browse / Following) and ticks the Library rows
+        super.applyDefaults(defaults);
         if (defaults.sort) {
             if (datacatViewMode === 'browse') {
                 // A default saved before a sort was retired would otherwise be written back here
@@ -4592,46 +4444,132 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 if (el) el.value = defaults.sort;
             }
         }
-        // Sigma ticks the Library rows (state, checkbox, badge); the view and sort are handled above
-        super.applyDefaults({ hideOwned: defaults.hideOwned, hidePossible: defaults.hidePossible });
     }
 
-    activate(container, options = {}) {
-        if (options.domRecreated) {
-            datacatBrowseMode = 'recent';
-            datacatSelectedChar = null;
-            datacatCharacters = [];
-            datacatCurrentOffset = 0;
-            datacatSearchQuery = '';
-            datacatFreshLimit24 = 80;
-            datacatFreshLimitWeek = 20;
-            datacatHasMore = true;
-            datacatIsLoading = false;
-            datacatFollowingLoading = false;
-            datacatGridRenderedCount = 0;
-            datacatCreatorId = null;
-            datacatCreatorName = '';
-            datacatActiveTagIds.clear();
-            datacatTagsLoaded = false;
-            datacatViewMode = 'browse';
-            datacatFollowingCharacters = [];
-            datacatFollowingDisplayLimit = 60;
-        }
-        const wasInitialized = this._initialized;
-        super.activate(container, options);
+    // -- Sigma's view lifecycle: session reset, activation, the two modes and the creator scope --
 
-        // Eager background load so the tag picker is ready before its first open
-        // (guarded internally, so re-entries are free)
+    resetSessionState() {
+        datacatBrowseMode = 'recent';
+        datacatSelectedChar = null;
+        datacatCharacters = [];
+        datacatCurrentOffset = 0;
+        datacatSearchQuery = '';
+        datacatFreshLimit24 = 80;
+        datacatFreshLimitWeek = 20;
+        datacatHasMore = true;
+        datacatIsLoading = false;
+        datacatFollowingLoading = false;
+        datacatGridRenderedCount = 0;
+        datacatCreatorId = null;
+        datacatCreatorName = '';
+        datacatActiveTagIds.clear();
+        datacatTagsLoaded = false;
+        datacatViewMode = 'browse';
+        datacatFollowingCharacters = [];
+        datacatFollowingDisplayLimit = 60;
+        dcSessionStarted = false;
+    }
+
+    onActivated() {
+        delegatesInitialized = true;
+        // the tag list loads in the background so the Tags dropdown is ready (it loads once)
         loadFacetedTags();
+        updateSearchPlaceholder();
+        updateTagsVisibility();
+    }
 
-        if (wasInitialized && this._initialized) {
-            delegatesInitialized = true;
-            this.buildLocalLibraryLookup();
-            this.reconnectImageObserver();
-            updateSearchPlaceholder();
-            updateTagsVisibility();
-        }
+    get viewModes() {
+        return {
+            modeAttr: 'data-datacat-view',
+            current: () => datacatViewMode,
+            set: (mode) => { datacatViewMode = mode; },
+            onSwitch: () => updateSourceFilterVisibility(),
+            modes: {
+                browse: {
+                    sectionId: 'datacatBrowseSection',
+                    gridId: 'datacatGrid',
+                    hasData: () => datacatCharacters.length > 0,
+                    load: (o = {}) => {
+                        if (o.append) {
+                            datacatAutoTopUps = 0;
+                            datacatTopUpVisible = 0;
+                            return advanceDatacatPage();
+                        }
+                        // a fresh first page: every paging cursor back to the start
+                        datacatCurrentOffset = 0;
+                        hampterCurrentPage = 1;
+                        meiliCurrentPage = 1;
+                        if (o.force) {
+                            datacatFreshLimit24 = 80;
+                            datacatFreshLimitWeek = 20;
+                        }
+                        return dcSessionStarted ? loadCharacters(false) : startDcSession();
+                    },
+                    render: () => renderGrid(datacatCharacters, false),
+                    chrome: () => setDatacatModeChrome('browse'),
+                },
+                following: {
+                    sectionId: 'datacatFollowingSection',
+                    gridId: 'datacatFollowingGrid',
+                    hasData: () => datacatFollowingCharacters.length > 0,
+                    load: (o = {}) => {
+                        if (o.append) {
+                            datacatFollowingDisplayLimit += 60;
+                            renderFollowing(true);
+                            return;
+                        }
+                        if (o.force) {
+                            datacatFollowingCharacters = [];
+                            datacatFollowingDisplayLimit = 60;
+                        }
+                        return ensureDcSession().then(() => loadFollowingCharacters(!!o.force));
+                    },
+                    render: () => renderFollowing(),
+                    chrome: () => setDatacatModeChrome('following'),
+                },
+            },
+        };
+    }
 
+    // A creator's cards are a filter inside Browse; Sigma routes every load through it while it's on.
+    get creatorScope() {
+        return {
+            bannerId: 'datacatCreatorBanner',
+            isActive: () => datacatBrowseMode === 'creator',
+            load: (o) => this.viewModes.modes.browse.load(o),
+            clear: () => {
+                datacatBrowseMode = 'recent';
+                datacatCreatorId = null;
+                datacatCreatorName = '';
+                datacatCreatorSource = 'datacat';
+                saucepanCreatorHandle = '';
+                _saucepanCreatorFullList = [];
+                datacatCharacters = [];
+                datacatCurrentOffset = 0;
+                datacatFreshLimit24 = 80;
+                datacatFreshLimitWeek = 20;
+                datacatHasMore = true;
+                datacatGridRenderedCount = 0;
+                const followBtn = document.getElementById('datacatFollowCreatorBtn');
+                if (followBtn) followBtn.hidden = true;
+            },
+            // the main sort select switches between the feed's sorts and the creator's
+            chrome: () => updateSortOptions(),
+            stash: () => ({
+                feed: datacatSearchQuery,
+                meili: meiliSearchQuery,
+                hampter: hampterSearchQuery,
+                box: document.getElementById('datacatSearchInput')?.value || '',
+            }),
+            restore: (saved) => {
+                datacatSearchQuery = saved.feed;
+                meiliSearchQuery = saved.meili;
+                hampterSearchQuery = saved.hampter;
+                const input = document.getElementById('datacatSearchInput');
+                if (input) input.value = saved.box;
+                document.getElementById('datacatClearSearchBtn')?.classList.toggle('hidden', !saved.box.trim());
+            },
+        };
     }
 
     // -- Library Lookup (BrowseView contract: inherited refreshInLibraryBadges uses hitLinkKey + _getImageGridIds) --
@@ -4640,9 +4578,56 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
         datacatDetailFetchToken++;
         delegatesInitialized = false;
         clearExtractionState();
-        super.deactivate();
-        this.disconnectImageObserver();
+        super.deactivate(); // Sigma's also disconnects the image observer
     }
 })();
 
 export default datacatBrowseView;
+
+
+// ========================================
+// CREATOR DOWNLOAD (Sigma's "download all cards by this creator" button on the creator banner)
+// ========================================
+// Sigma draws the button and runs the batch once a provider registers an adapter under its id
+// (browse-view.js registerCdAdapter); browseCreator stamps view._cdRef with the creator.
+
+registerCdAdapter(PROVIDER_ID, {
+    async fetchAll(cdView) {
+        const ref = cdView._cdRef;
+        // DataCat lists only its own creators' cards; a Saucepan creator has no listing to walk
+        if (!ref?.creatorId || ref.source === 'saucepan') return [];
+        const cards = [];
+        const seen = new Set();
+        const PAGE = 80;
+        for (let offset = 0; ; offset += PAGE) {
+            const data = await fetchDatacatCreatorCharacters(ref.creatorId, { limit: PAGE, offset, sortBy: 'chat_count' });
+            if (!data) {
+                if (offset === 0) throw new Error('Could not read this creator\'s cards from DataCat');
+                break; // keep what the earlier pages gave
+            }
+            const rows = data.list || [];
+            const countBefore = cards.length;
+            for (const row of rows) {
+                const key = String(cdCharId(row) || '');
+                if (!key || seen.has(key)) continue;
+                seen.add(key);
+                cards.push({ key, name: row.name || '', creator: getCreatorName(row) || ref.name || '', raw: row });
+            }
+            if (cards.length === countBefore || rows.length < PAGE || (data.total && cards.length >= data.total)) break;
+        }
+        return cards;
+    },
+    async importOne(cdView, card) {
+        const provider = CoreAPI.getProvider(PROVIDER_ID);
+        if (!provider) return { ok: false, error: 'DataCat Plus is not available' };
+        const row = card.raw;
+        const id = cdCharId(row);
+        // a batch never starts cloud extractions (they queue on the user's DataCat account);
+        // a card whose definition DataCat hasn't got is reported, to be extracted from its preview
+        const character = row._fullCharacter || await fetchDatacatCharacter(id, datacatDetailHint(row)).catch(() => null);
+        if (!character) return { ok: false, error: 'Definition hidden: open it and use Extract' };
+        const result = await importThroughCommand(provider, id, character, {});
+        if (!result.success) return { ok: false, error: result.error || 'Import failed' };
+        return cdView.creatorImportAnswer(result, provider);
+    },
+});

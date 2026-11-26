@@ -22,7 +22,7 @@ test('Features rows run on Sigma\'s feature table and wiring', () => {
     assert.match(browse, /\.\.\.libraryFeatureRows\('datacat', \(\) => view/);
     assert.match(browse, /datacatBrowseView\.wireFeatureFilters\(DATACAT_FEATURE_FILTERS, datacatFeatureState,/);
     assert.match(browse, /countActiveFeatures\(DATACAT_FEATURE_FILTERS, datacatFeatureState\)/);
-    assert.match(browse, /super\.applyDefaults\(\{ hideOwned: defaults\.hideOwned, hidePossible: defaults\.hidePossible \}\)/);
+    assert.match(browse, /super\.applyDefaults\(defaults\);/);
     assert.doesNotMatch(browse, /datacatFilter(HideOwned|HidePossible|HideJanitor|HideSaucepan)\s*=/);
 });
 
