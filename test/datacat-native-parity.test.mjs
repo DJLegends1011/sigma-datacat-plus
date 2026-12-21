@@ -43,3 +43,19 @@ test('provider row keeps core\'s enableWarning; JanitorAI tokens are not client 
     assert.ok(!('datacatJanitoraiToken' in manifest.settings));
     assert.ok(!('datacatJanitoraiRefreshToken' in manifest.settings));
 });
+
+test('Sigma 1.8 provider doors: other extensions\' buttons and lists, the creator door, exclude tags (api 2.12-2.13)', () => {
+    assert.equal(manifest.requires.api, '2.13');
+    // browse.result.action: the card template ends its picture box with the slot's buttons
+    assert.match(browse, /\$\{view\.resultActionsHtml\(hit\)\}\s*<\/div>\s*<div class="browse-card-body">/);
+    // browse.list: another extension's rows drawn as one page, the load in flight dropped
+    assert.match(browse, /showResults\(rows\) \{\s*datacatLoadToken\+\+;[\s\S]*?datacatHasMore = false;\s*renderGrid\(datacatCharacters, false\);/);
+    // the session's first load never draws over a list being shown
+    assert.match(browse, /if \(grid && !view\.showsList\) renderSkeletonGrid\(grid\);/);
+    assert.match(browse, /if \(!view\.showsList\) \{\s*\/\/ a first page[^\n]*\n\s*datacatCurrentOffset = 0;\s*await loadCharacters\(false\);/);
+    // online.open with a creator and the Following manager's Browse
+    assert.match(browse, /\n    browseCreatorFromManager\(creator\) \{/);
+    // the reader's exclude tags through the documented view method, not CoreAPI directly
+    assert.doesNotMatch(browse, /getProviderExcludeTags/);
+    assert.equal((browse.match(/view\.persistentExcludeTags\(\)/g) || []).length, 2);
+});

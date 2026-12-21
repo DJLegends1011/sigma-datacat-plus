@@ -106,7 +106,6 @@ const {
     renderCreatorNotesSecure,
     renderCardHtmlSecure,
     cleanupCreatorNotesContainer,
-    getProviderExcludeTags,
     renderLoadingState,
     renderSkeletonGrid,
 } = CoreAPI;
@@ -473,11 +472,13 @@ function setDatacatFolderActionState(characterId, saved) {
 }
 function refreshDatacatOnlyYoursFilterIfActive() {
     if (!datacatFeatureState.onlyYours) return;
-    if (datacatViewMode === 'following') {
-        renderFollowing();
-    } else {
-        renderGrid(datacatCharacters, false);
-    }
+    repaintDatacatGrid();
+}
+
+// a filter repaints what is listed; with nothing listed the grid holds a message or a lookup, which stays
+function repaintDatacatGrid() {
+    if (datacatViewMode === 'following') renderFollowing();
+    else if (datacatCharacters.length > 0) renderGrid(datacatCharacters, false);
 }
 
 function syncDatacatCollectableCharacter(characterId, character) {
@@ -642,6 +643,7 @@ function createDatacatCard(hit) {
                 ${nsfwBadge}
                 ${sourceBadges.length > 0 ? `<div class="browse-feature-badges browse-feature-badges-tl">${sourceBadges.join('')}</div>` : ''}
                 ${badges.length > 0 ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
+                ${view.resultActionsHtml(hit)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>
@@ -734,7 +736,7 @@ function filterDatacatCharacters(characters) {
     }
 
     // Client-side: persistent exclude tags from settings
-    const dcPersistentExclude = getProviderExcludeTags(PROVIDER_ID);
+    const dcPersistentExclude = view.persistentExcludeTags();
     if (dcPersistentExclude.length > 0) {
         const lowerExclude = dcPersistentExclude.map(t => t.toLowerCase());
         filtered = filtered.filter(c => {
@@ -1034,6 +1036,17 @@ async function loadCharacters(append = false) {
             hampterCurrentPage = Math.max(1, hampterCurrentPage - 1);
             // CL-only: isJanitorBridgeAvailable() userscript bridge check removed, no Sigma equivalent
             showToast('Cloudflare blocked this page load. Try again later or use the MeiliSearch sort orders.', 'warning', 6000);
+            datacatBrowseView.pageFailed();
+            return;
+        }
+        if (append) {
+            // a next page that failed is the one Try Again asks for: page sorts step back (creator mode pages
+            // by offset, which only moves on success); a top-up never went through core's loadMore, so say it here
+            if (datacatBrowseMode !== 'creator') {
+                if (isJannySortMode(datacatSortMode)) meiliCurrentPage = Math.max(1, meiliCurrentPage - 1);
+                else if (isHampterSortMode(datacatSortMode)) hampterCurrentPage = Math.max(1, hampterCurrentPage - 1);
+            }
+            datacatBrowseView.pageFailed();
             return;
         }
         if (!append && grid) {
@@ -1775,8 +1788,13 @@ async function lookupExternalCharacter(charId, originalUrl, source = 'janitor') 
     // Hide creator banner, load more, etc.
     const banner = document.getElementById('datacatCreatorBanner');
     if (banner) banner.classList.add('hidden');
-    const loadMoreEl = document.getElementById('datacatLoadMore');
-    if (loadMoreEl) loadMoreEl.hidden = true;
+    // the lookup takes the grid: the list and its load in flight go, so nothing pages or lands under it
+    datacatLoadToken++;
+    datacatIsLoading = false;
+    datacatCharacters = [];
+    datacatHasMore = false;
+    datacatHoldingRender = false;
+    datacatBrowseView.updateLoadMoreVisibility('datacatLoadMore', false, false);
 
     try {
         const character = await fetchDatacatCharacter(charId, source);
@@ -2604,7 +2622,7 @@ function renderFollowing(append = false) {
         filtered = filtered.filter(c => isDatacatYoursFilteredHit(c));
     }
 
-    const dcPersistentExclude = getProviderExcludeTags(PROVIDER_ID);
+    const dcPersistentExclude = view.persistentExcludeTags();
     if (dcPersistentExclude.length > 0) {
         const lowerExclude = dcPersistentExclude.map(t => t.toLowerCase());
         filtered = filtered.filter(c => {
@@ -3557,7 +3575,7 @@ function initDatacatView() {
         else if (f.key === 'onlyYours') {
             resetDatacatYoursPagination();
             view.reload();
-        } else renderGrid(datacatCharacters, false);
+        } else repaintDatacatGrid();
     }, { badge: updateDatacatFiltersButtonState });
 
     // the banner's x switches Collected off through its own Features checkbox, so the state, the count
@@ -3870,7 +3888,8 @@ async function ensureDcSession() {
 // Browse's first load: start the session, then the page; a failure shows Sigma's retryable error.
 async function startDcSession() {
     const grid = document.getElementById('datacatGrid');
-    if (grid) renderSkeletonGrid(grid);
+    // an extension's list (browse.list) shown meanwhile owns the grid: the session is set up under it, nothing loads over it
+    if (grid && !view.showsList) renderSkeletonGrid(grid);
     if (!(await (dcPluginCheck || checkDcPluginAvailable()))) {
         renderPluginMissing(document.getElementById('datacatGrid'));
         return;
@@ -3884,7 +3903,11 @@ async function startDcSession() {
         });
         return;
     }
-    await loadCharacters(false);
+    if (!view.showsList) {
+        // a first page: an earlier load's top-ups may have moved the offset
+        datacatCurrentOffset = 0;
+        await loadCharacters(false);
+    }
     // the collection cache waits for the signed-in check
     await dcAccountRestore;
     if (isDatacatYoursSyncEnabled()) preloadDatacatFolderCache();
@@ -4396,6 +4419,16 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
             return datacatFollowingDisplayLimit < datacatFollowingFiltered.length;
         }
         return datacatHasMore && !datacatIsLoading && datacatViewMode === 'browse';
+    }
+
+    /** Another extension's list as the browse grid's results (browse.list, api 2.12): one page, no more, the load in flight dropped. */
+    showResults(rows) {
+        datacatLoadToken++;
+        datacatIsLoading = false;
+        datacatHoldingRender = false;
+        datacatCharacters = rows;
+        datacatHasMore = false;
+        renderGrid(datacatCharacters, false);
     }
 
     init() {

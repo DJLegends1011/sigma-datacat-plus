@@ -16,6 +16,7 @@
 - **Hidden definitions:** for a card whose definition is hidden, it can ask DataCat to extract it (with your account, if you choose).
 - **Cards published on DataCat** (marked **DC**) import complete, lorebook included.
 - **Update checks** and a **missing-avatar restore**, as with Σ's other sources.
+- **Works with other extensions** (Σ api 2.13+): their buttons on result cards and in the preview (Local Backups' disk, for one), their lists in the Features menu drawn as DataCat Plus cards, and Online's "open this creator" (the Following manager's Browse, or another extension's link) landing on that creator's page. Your Exclude Tags for DataCat Plus in Settings › Online hide cards, as on Σ's own sites.
 
 | Tags: include and block | Add to Collection |
 |---|---|
