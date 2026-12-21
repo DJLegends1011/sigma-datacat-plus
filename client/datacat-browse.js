@@ -208,14 +208,74 @@ function blockedTagIdList() {
     return [...datacatBlockedTags.keys()];
 }
 
-/** Whether a row carries a blocked tag (site tags, the creator's customTags / custom_tags, or names). */
-export function isDatacatRowBlocked(row) {
-    if (!datacatBlockedKeys.size || !row) return false;
+/** Whether a row carries any of `keys` (tagMatchKey form) among its site tags, the creator's customTags / custom_tags, or names. */
+function rowHasTagKey(row, keys) {
+    if (!keys.size || !row) return false;
     const names = [];
     for (const t of row.tags || []) names.push(typeof t === 'string' ? t : t?.slug, typeof t === 'string' ? '' : t?.name);
     for (const t of row.customTags || row.custom_tags || []) names.push(typeof t === 'string' ? t : t?.slug || t?.name);
     for (const t of row.tagNames || []) names.push(t);
-    return names.some(n => datacatBlockedKeys.has(tagMatchKey(n)));
+    return names.some(n => keys.has(tagMatchKey(n)));
+}
+
+/** Whether a row carries a blocked tag (site tags, the creator's customTags / custom_tags, or names). */
+export function isDatacatRowBlocked(row) {
+    return rowHasTagKey(row, datacatBlockedKeys);
+}
+
+// Settings › Online › Exclude Tags for DataCat Plus (the view's persistent exclude list), matched like the
+// blocked list: on the creator's custom tags too, and "Foot Fetish" = "foot_fetish" = "footfetish".
+// The Recent and Yours feeds come back as summary rows with no tags at all, so there the terms
+// also ride along as DataCat tag ids in blockedTagIds (the query only; the account list is untouched).
+function excludeTagKeys(terms) {
+    return new Set((terms || []).map(tagMatchKey).filter(Boolean));
+}
+
+/** Whether a row carries one of the reader's Exclude Tags (an array of terms). */
+export function isDatacatRowExcluded(row, terms) {
+    return rowHasTagKey(row, excludeTagKeys(terms));
+}
+
+let datacatTagIdIndex = null;        // tagMatchKey -> [DataCat tag id], built from datacatTags
+let datacatTagIdIndexFor = null;     // the datacatTags array it was built from
+
+/**
+ * DataCat tag ids for the Exclude Tags terms (every tag whose name or slug matches). Uses the faceted
+ * tag list the Tags dropdown already loads (narrowed to the active tags, which is enough: a tag that
+ * isn't listed carries no card in that feed).
+ */
+async function excludeTagIdList(terms) {
+    const keys = excludeTagKeys(terms);
+    if (!keys.size) return [];
+    if (!datacatTagsLoaded) await loadFacetedTags();
+    if (!datacatTags.length) return [];
+    if (datacatTagIdIndexFor !== datacatTags) {
+        const index = new Map();
+        for (const t of datacatTags) {
+            const id = parseInt(String(t?.id), 10);
+            if (!Number.isFinite(id) || id <= 0) continue;
+            for (const k of new Set([tagMatchKey(t.slug), tagMatchKey(t.name)])) {
+                if (!k) continue;
+                if (!index.has(k)) index.set(k, []);
+                index.get(k).push(id);
+            }
+        }
+        datacatTagIdIndex = index;
+        datacatTagIdIndexFor = datacatTags;
+    }
+    const ids = [];
+    for (const k of keys) for (const id of datacatTagIdIndex.get(k) || []) ids.push(id);
+    return ids;
+}
+
+/** blockedTagIds for a feed query: the account's blocked list first, then the Exclude Tags, within DataCat's limit. */
+async function queryBlockedTagIdList() {
+    const ids = new Set(blockedTagIdList());
+    for (const id of await excludeTagIdList(view.persistentExcludeTags())) {
+        if (ids.size >= DATACAT_BLOCKED_MAX) break;
+        ids.add(id);
+    }
+    return [...ids];
 }
 
 async function syncDatacatBlockedTags() {
@@ -735,15 +795,9 @@ function filterDatacatCharacters(characters) {
         }
     }
 
-    // Client-side: persistent exclude tags from settings
-    const dcPersistentExclude = view.persistentExcludeTags();
-    if (dcPersistentExclude.length > 0) {
-        const lowerExclude = dcPersistentExclude.map(t => t.toLowerCase());
-        filtered = filtered.filter(c => {
-            const names = resolveTagNames(c.tags || []).map(n => n.toLowerCase());
-            return !lowerExclude.some(et => names.includes(et));
-        });
-    }
+    // Client-side: persistent exclude tags from settings (site and creator tags alike)
+    const dcExcludeKeys = excludeTagKeys(view.persistentExcludeTags());
+    if (dcExcludeKeys.size) filtered = filtered.filter(c => !rowHasTagKey(c, dcExcludeKeys));
     return filtered;
 }
 
@@ -867,7 +921,7 @@ async function loadCharacters(append = false) {
                 limit: PAGE_SIZE,
                 offset: datacatCurrentOffset,
                 tagIds: [...datacatActiveTagIds],
-                blockedTagIds: blockedTagIdList(),
+                blockedTagIds: await queryBlockedTagIdList(),
             };
             const folderOptions = buildDatacatYoursFolderFetchOptions(datacatYoursFolderSel, common);
             const data = folderOptions
@@ -886,7 +940,7 @@ async function loadCharacters(append = false) {
                     limit: PAGE_SIZE,
                     offset: datacatCurrentOffset,
                     tagIds: tagIds.length > 0 ? tagIds : undefined,
-                    blockedTagIds: blockedTagIdList(),
+                    blockedTagIds: await queryBlockedTagIdList(),
                     search: datacatSearchQuery || undefined,
                     // recent-public honors only sortBy=score, so Score sorts survive tag/search
                     // filtering; the other fresh sorts fall back to newest-first on this path
@@ -1124,7 +1178,14 @@ async function loadCharacters(append = false) {
 // FACETED TAG SYSTEM
 // ========================================
 
-async function loadFacetedTags() {
+// one load at a time; callers that need the list (the Exclude Tags ids) await the same load
+let datacatTagsLoadPromise = null;
+function loadFacetedTags() {
+    if (datacatTagsLoaded) return Promise.resolve();
+    return datacatTagsLoadPromise ??= loadFacetedTagsOnce().finally(() => { datacatTagsLoadPromise = null; });
+}
+
+async function loadFacetedTagsOnce() {
     if (datacatTagsLoaded || datacatTagsLoading) return;
     datacatTagsLoading = true;
     const container = document.getElementById('datacatTagsList');
@@ -2622,14 +2683,8 @@ function renderFollowing(append = false) {
         filtered = filtered.filter(c => isDatacatYoursFilteredHit(c));
     }
 
-    const dcPersistentExclude = view.persistentExcludeTags();
-    if (dcPersistentExclude.length > 0) {
-        const lowerExclude = dcPersistentExclude.map(t => t.toLowerCase());
-        filtered = filtered.filter(c => {
-            const names = resolveTagNames(c.tags || []).map(n => n.toLowerCase());
-            return !lowerExclude.some(et => names.includes(et));
-        });
-    }
+    const dcExcludeKeys = excludeTagKeys(view.persistentExcludeTags());
+    if (dcExcludeKeys.size) filtered = filtered.filter(c => !rowHasTagKey(c, dcExcludeKeys));
 
     const sorted = sortFollowingCharacters(filtered);
     datacatFollowingFiltered = sorted;

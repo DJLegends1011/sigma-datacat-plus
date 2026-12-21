@@ -36,3 +36,24 @@ describe('rows carrying a blocked tag', () => {
         assert.equal(browse.isDatacatRowBlocked({ customTags: ['smutty'] }), false);
     });
 });
+
+// Settings › Online › Exclude Tags. Live Fresh rows (2026-12-21) carry "footfetish" only as a
+// creator custom tag, which the old filter (site tags, exact lowercase) never looked at.
+describe('rows carrying one of the reader\'s Exclude Tags', () => {
+    it('matches a creator custom tag', () => {
+        const row = { tags: [{ id: 2, name: '👩‍🦰 Female', slug: 'female' }], customTags: ['footfetish', 'milf'] };
+        assert.equal(browse.isDatacatRowExcluded(row, ['footfetish']), true);
+        assert.equal(browse.isDatacatRowExcluded({ custom_tags: ['FootFetish'] }, ['footfetish']), true);
+    });
+
+    it('matches across spacing, underscores and emoji', () => {
+        assert.equal(browse.isDatacatRowExcluded({ customTags: ['foot_fetish'] }, ['Foot Fetish']), true);
+        assert.equal(browse.isDatacatRowExcluded({ tags: [{ name: '🦶 Foot Fetish', slug: 'foot-fetish' }] }, ['footfetish']), true);
+    });
+
+    it('leaves other rows, substrings, and an empty list', () => {
+        assert.equal(browse.isDatacatRowExcluded({ customTags: ['footfetishism', 'football'] }, ['footfetish']), false);
+        assert.equal(browse.isDatacatRowExcluded({ customTags: ['footfetish'] }, []), false);
+        assert.equal(browse.isDatacatRowExcluded({ name: 'summary row without tags' }, ['footfetish']), false);
+    });
+});

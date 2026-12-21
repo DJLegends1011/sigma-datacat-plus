@@ -80,8 +80,10 @@ test('the Tags rows are Sigma\'s tri-state buttons; CL\'s include-only cycleTagS
 
 test('blocked tags reach DataCat on the feeds that take them, and hide the rest by name', () => {
     assert.match(api, /path \+= `&blockedTagIds=\$\{blocked\.join\(','\)\}`/);
-    assert.match(browse, /blockedTagIds: blockedTagIdList\(\),\n\s+search: datacatSearchQuery/);
-    assert.match(browse, /tagIds: \[\.\.\.datacatActiveTagIds\],\n\s+blockedTagIds: blockedTagIdList\(\),/);
+    // the feeds' query carries the account list plus the Exclude Tags' ids (queryBlockedTagIdList)
+    assert.match(browse, /blockedTagIds: await queryBlockedTagIdList\(\),\n\s+search: datacatSearchQuery/);
+    assert.match(browse, /tagIds: \[\.\.\.datacatActiveTagIds\],\n\s+blockedTagIds: await queryBlockedTagIdList\(\),/);
+    assert.match(browse, /const ids = new Set\(blockedTagIdList\(\)\);/);
     assert.match(browse, /fetchFacetedTags\(\{ activeTagIds: \[\.\.\.datacatActiveTagIds\], blockedTagIds: blockedTagIdList\(\) \}\)/);
     assert.equal((browse.match(/filter\(c => !isDatacatRowBlocked\(c\)\)/g) || []).length, 2);
 });

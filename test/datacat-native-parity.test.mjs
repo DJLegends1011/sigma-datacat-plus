@@ -57,5 +57,7 @@ test('Sigma 1.8 provider doors: other extensions\' buttons and lists, the creato
     assert.match(browse, /\n    browseCreatorFromManager\(creator\) \{/);
     // the reader's exclude tags through the documented view method, not CoreAPI directly
     assert.doesNotMatch(browse, /getProviderExcludeTags/);
-    assert.equal((browse.match(/view\.persistentExcludeTags\(\)/g) || []).length, 2);
+    // grid filter, Following filter, and the summary feeds' blockedTagIds
+    assert.equal((browse.match(/view\.persistentExcludeTags\(\)/g) || []).length, 3);
+    assert.equal((browse.match(/blockedTagIds: await queryBlockedTagIdList\(\)/g) || []).length, 2);
 });
