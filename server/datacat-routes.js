@@ -48,6 +48,13 @@ export async function readDcBodyCapped(response, maxBytes) {
 // DataCat's JSON answers (auth, folders, follows, extraction) are small; the cap only stops a runaway body.
 const DC_JSON_MAX_BYTES = 8 * 1024 * 1024;
 
+// /dc-icon: the picker icon, fetched server-side (see the route)
+const DC_ICON_URL = `${DATACAT_BASE}/catgif.gif`;
+const DC_ICON_MAX_BYTES = 1024 * 1024;
+const DC_ICON_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+const DC_ICON_FALLBACK = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#9aa4b2" stroke-width="2" stroke-linejoin="round"><path d="M4 20V5l5 4h6l5-4v15z"/><circle cx="9.5" cy="14" r="1" fill="#9aa4b2"/><circle cx="14.5" cy="14" r="1" fill="#9aa4b2"/></svg>';
+let dcIconCache = null; // { type, buffer }
+
 function dcHeaders(token, options = {}) {
     return buildDataCatHeaders({
         sessionToken: token,
@@ -1039,6 +1046,34 @@ export function registerDataCatRoutes(router, ctx = null) {
 
     router.post('/dc-follow/:creatorId', (req, res) => setDcFollow(req, res, true));
     router.delete('/dc-follow/:creatorId', (req, res) => setDcFollow(req, res, false));
+
+    // The site picker's icon. DataCat answers 403 to its images when the Referer is another site
+    // (seen 2026-12-21: catgif.gif, favicons), so a browser on Sigma's page gets nothing; fetched
+    // here, with no Referer, it answers 200. Kept in memory once fetched; a cat outline otherwise.
+    router.get('/dc-icon', async (req, res) => {
+        res.set('Content-Security-Policy', 'sandbox');
+        res.set('X-Content-Type-Options', 'nosniff');
+        if (!dcIconCache) {
+            try {
+                const response = await fetch(DC_ICON_URL, { headers: { 'User-Agent': DC_ICON_UA, Accept: 'image/*' }, redirect: 'error' });
+                const ct = (response.headers.get('content-type') || '').toLowerCase();
+                if (response.ok && ct.startsWith('image/') && !ct.includes('svg')) {
+                    const { buffer } = await readDcBodyCapped(response, DC_ICON_MAX_BYTES);
+                    if (buffer?.length) dcIconCache = { type: ct, buffer };
+                } else {
+                    await response.body?.cancel().catch(() => {});
+                }
+            } catch { /* the outline below */ }
+        }
+        if (dcIconCache) {
+            res.set('Content-Type', dcIconCache.type);
+            res.set('Cache-Control', 'private, max-age=86400');
+            return res.send(dcIconCache.buffer);
+        }
+        res.set('Content-Type', 'image/svg+xml');
+        res.set('Cache-Control', 'no-store'); // try DataCat again next time
+        res.send(DC_ICON_FALLBACK);
+    });
 
     router.get('/dc-proxy/*splat', async (req, res) => {
         const session = readDcSession(req);

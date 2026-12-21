@@ -72,7 +72,8 @@ class DatacatProvider extends ProviderBase {
     get id() { return PROVIDER_ID; }
     get name() { return 'DataCat Plus'; }
     get icon() { return 'fa-solid fa-cat'; }
-    get iconUrl() { return 'https://datacat.run/catgif.gif'; }
+    // the server half's copy of DataCat's catgif.gif: DataCat answers 403 when Sigma's page asks for it
+    get iconUrl() { return CoreAPI.serverUrl ? CoreAPI.serverUrl(`/api/ext/${EXT_ID}/dc-icon`) : `/api/ext/${EXT_ID}/dc-icon`; }
     // CL-only: deprecated, disabledByDefault, minClHelperVersion removed; Sigma reads manifest row (beta: true).
     get browseView() { return datacatBrowseView; }
 

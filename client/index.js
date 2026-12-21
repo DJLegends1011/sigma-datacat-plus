@@ -34,7 +34,8 @@ export default {
             excludeInputPrefix: PROVIDER_ID,
             hosts: ['datacat.run'],
             icon: 'fa-solid fa-cat',
-            iconUrl: 'https://datacat.run/catgif.gif',
+            // DataCat refuses its images to other sites' pages (403 by Referer); the server half fetches it
+            iconUrl: datacatProvider.iconUrl,
             beta: true,
             // core's DataCat row carries one; DataCat is still a rough, changing API
             enableWarning: 'DataCat is an experimental source: its API is barebones and changes without notice, so some features (creator listings, search, extraction) may return incomplete results or fail.',
