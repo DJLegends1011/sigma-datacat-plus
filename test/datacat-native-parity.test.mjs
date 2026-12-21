@@ -60,4 +60,7 @@ test('Sigma 1.8 provider doors: other extensions\' buttons and lists, the creato
     // grid filter, Following filter, and the summary feeds' blockedTagIds
     assert.equal((browse.match(/view\.persistentExcludeTags\(\)/g) || []).length, 3);
     assert.equal((browse.match(/blockedTagIds: await queryBlockedTagIdList\(\)/g) || []).length, 2);
+    // the ~10 MB tag list is waited for only for a term with no remembered ids
+    assert.match(browse, /if \(missing\.length\) \{\s*if \(!datacatTagsLoaded\) await loadFacetedTags\(\);/);
+    assert.match(browse, /setDcSetting\('datacatExcludeTagIds', next\)/);
 });

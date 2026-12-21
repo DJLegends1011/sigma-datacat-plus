@@ -238,17 +238,9 @@ export function isDatacatRowExcluded(row, terms) {
 
 let datacatTagIdIndex = null;        // tagMatchKey -> [DataCat tag id], built from datacatTags
 let datacatTagIdIndexFor = null;     // the datacatTags array it was built from
+const datacatExcludeIdMisses = new Set(); // terms the loaded list had no tag for (this session only)
 
-/**
- * DataCat tag ids for the Exclude Tags terms (every tag whose name or slug matches). Uses the faceted
- * tag list the Tags dropdown already loads (narrowed to the active tags, which is enough: a tag that
- * isn't listed carries no card in that feed).
- */
-async function excludeTagIdList(terms) {
-    const keys = excludeTagKeys(terms);
-    if (!keys.size) return [];
-    if (!datacatTagsLoaded) await loadFacetedTags();
-    if (!datacatTags.length) return [];
+function datacatTagIdIndexNow() {
     if (datacatTagIdIndexFor !== datacatTags) {
         const index = new Map();
         for (const t of datacatTags) {
@@ -263,8 +255,38 @@ async function excludeTagIdList(terms) {
         datacatTagIdIndex = index;
         datacatTagIdIndexFor = datacatTags;
     }
+    return datacatTagIdIndex;
+}
+
+/**
+ * DataCat tag ids for the Exclude Tags terms (every tag whose name or slug matches). The faceted tag
+ * list behind them is ~10 MB and ~5 s, so a term's ids are remembered in the datacatExcludeTagIds
+ * setting: the list is waited for only the first time a term is seen, never on an ordinary load.
+ */
+async function excludeTagIdList(terms) {
+    const keys = excludeTagKeys(terms);
+    if (!keys.size) return [];
+    const stored = getDcSetting('datacatExcludeTagIds');
+    const known = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+    const missing = [...keys].filter(k => !Array.isArray(known[k]) && !datacatExcludeIdMisses.has(k));
+    if (missing.length) {
+        if (!datacatTagsLoaded) await loadFacetedTags();
+        if (datacatTags.length) {
+            const index = datacatTagIdIndexNow();
+            const next = {};
+            for (const k of keys) if (Array.isArray(known[k])) next[k] = known[k]; // terms no longer listed drop out
+            for (const k of missing) {
+                const ids = index.get(k);
+                // a miss isn't stored: the list may be narrowed to the active tags, or the tag not exist yet
+                if (ids?.length) next[k] = ids;
+                else datacatExcludeIdMisses.add(k);
+            }
+            setDcSetting('datacatExcludeTagIds', next);
+            Object.assign(known, next);
+        }
+    }
     const ids = [];
-    for (const k of keys) for (const id of datacatTagIdIndex.get(k) || []) ids.push(id);
+    for (const k of keys) for (const id of known[k] || []) ids.push(id);
     return ids;
 }
 
