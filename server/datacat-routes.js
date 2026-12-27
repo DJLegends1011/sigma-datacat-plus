@@ -188,6 +188,26 @@ async function testDcToken(token, deviceToken) {
 // DataCat's list queries take at most 50 blockedTagIds
 export const DC_BLOCKED_TAGS_MAX = 50;
 
+// DataCat keeps at most 100 blocked creators per account
+export const DC_BLOCKED_CREATORS_MAX = 100;
+
+/** The account's blocked creators as { id, name }: DataCat's own list, ids its creator ids, no repeats. */
+export function normalizeDcBlockedCreators(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const c of list) {
+        // as the site keeps them: lowercase, no janitor:/saucepan: prefix
+        const id = String((c && typeof c === 'object') ? (c.id ?? '') : (c ?? '')).trim().toLowerCase().replace(/^(janitor|saucepan):/, '');
+        if (!/^[a-z0-9-]{1,64}$/.test(id) || seen.has(id)) continue;
+        seen.add(id);
+        const name = String((c && typeof c === 'object' && (c.name || c.creatorName)) || '').trim().slice(0, 120);
+        out.push({ id, name: name || null });
+        if (out.length >= DC_BLOCKED_CREATORS_MAX) break;
+    }
+    return out;
+}
+
 /**
  * A blocked-tag list in DataCat's shape ({ id, label, slug }, ids positive integers, no repeats).
  * @returns {Array<{id: number, label: string, slug: string|null}>|null} null when it isn't a list or is too long
@@ -216,6 +236,8 @@ const DC_ALLOWED_PATHS = [
     /^\/api\/creators\/[a-f0-9-]+$/,
     /^\/api\/creators\/[a-f0-9-]+\/characters\b/,
     /^\/api\/tags\/faceted\b/,
+    /^\/api\/lorebooks$/,
+    /^\/api\/lorebooks\/[a-f0-9-]+$/,
     /^\/api\/extraction\/status-projection$/,
 ];
 
@@ -763,7 +785,13 @@ export function registerDataCatRoutes(router, ctx = null) {
         try {
             const { response, data, rawText } = await fetchDcAccountEndpoint(account, '/api/user-preferences/character-filters');
             if (response.ok && data?.success) {
-                return res.json({ ok: true, configured: data.configured?.tags === true, tags: normalizeDcBlockedTags(data.tags) || [] });
+                // the account's blocked creators ride along (read only here; the PUT below keeps them as they are)
+                return res.json({
+                    ok: true,
+                    configured: data.configured?.tags === true,
+                    tags: normalizeDcBlockedTags(data.tags) || [],
+                    creators: normalizeDcBlockedCreators(data.creators),
+                });
             }
             return res.status(response.status || 502).json({ error: formatDcError(response, data, rawText, 'DataCat blocked tags') });
         } catch (err) {

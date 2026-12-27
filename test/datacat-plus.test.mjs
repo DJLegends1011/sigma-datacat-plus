@@ -280,7 +280,12 @@ test('blocked tags read and write the account list, keeping its creators and hid
 
     const read = await aliceExt('/dc-blocked-tags');
     assert.equal(read.status, 200);
-    assert.deepEqual(read.body, { ok: true, configured: true, tags: [{ id: 100517, label: 'Cultivation', slug: 'cultivation' }] });
+    // the account's blocked creators ride along with the tags (read only)
+    assert.deepEqual(read.body, {
+        ok: true, configured: true,
+        tags: [{ id: 100517, label: 'Cultivation', slug: 'cultivation' }],
+        creators: [{ id: '11111111-2222-3333-4444-555555555555', name: null }],
+    });
 
     const save = await aliceExt('/dc-blocked-tags', 'PUT', { tags: [{ id: 414, label: 'combat', slug: 'combat' }, { id: 414 }, { id: 'x' }] });
     assert.equal(save.status, 200);

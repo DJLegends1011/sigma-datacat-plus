@@ -9,6 +9,8 @@
 ## What it does
 
 - **Browse and search DataCat:** the Recent and Fresh feeds, creator pages, the people you follow, SFW/NSFW, and Σ's usual filters. Cards you already have are marked "in library".
+- **DataCat's own sorts and filters:** every order the site offers (Freshest, Score, Chat Count, MSG/Chat, First Published) over the last 24 hours, this week, this month or all time, and the site's switches in Features: Only Gone From JanitorAI, Hide Undownloadable, Hide Damaged Cards, Hide Missing Lorebooks and Match Any Chosen Tag. Signed in, creators you blocked on datacat.run stay hidden here too.
+- **Lorebooks:** the book button next to the site picker switches to DataCat's public lorebooks in Sigma's own lorebook view: the site's sorts (Recently Updated, Popular, Most Entries, Most Tokens, Most Characters), search, a preview listing every entry, and Import onto your lorebook shelf. DataCat rates every JanitorAI lorebook NSFW and has no rating filter, so there is no SFW switch here.
 - **Also searches JanitorAI listings** (through Σ's own JannyAI search) and Hampter's sorts.
 - **Every tag DataCat has:** the creator's own tags show in the preview and stay on the card you import. In the Tags list, tap a tag to include it, again to block it, again to clear it.
 - **Blocked tags follow your account:** signed in, a tag you block here is blocked on datacat.run and your other devices too.
@@ -55,6 +57,7 @@ Needs Σ with extension API 2.7 or newer.
 - Two tables of its own in Σ's database, one row per Σ account: your DataCat session (a guest one for browsing, plus your login if you sign in) and your JanitorAI login. **Log Out** in settings clears the saved login.
 - Its own settings (NSFW, followed creators, blocked tags when signed out, and so on).
 - Characters you import, saved through Σ's normal import like any other source, with a link back to their DataCat page.
+- Lorebooks you import, put on your lorebook shelf through Σ's own lorebook import, with a link back to their DataCat page.
 
 **Reads:** its own settings, your character list (for the "in library" marks and the avatar restore), and Σ's "what to do with card images on import" setting.
 

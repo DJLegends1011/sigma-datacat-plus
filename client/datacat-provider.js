@@ -5,6 +5,8 @@
 // No version history. No authentication required.
 
 import { ProviderBase } from '/modules/providers/provider-interface.js';
+import { LorebookView } from '/modules/providers/lorebook-view.js';
+import { datacatLorebooks } from './datacat-lorebooks.js';
 import CoreAPI from '/modules/core-api.js';
 // CL-only: assignGalleryId removed, Sigma dropped SillyTavern gallery IDs
 import { importFromPng, fetchWithProxy } from '/modules/providers/provider-utils.js';
@@ -66,6 +68,9 @@ function setDcSetting(key, value) {
 // PROVIDER CLASS
 // ========================================
 
+// Sigma's Online "Lorebooks" kind, fed by DataCat's public lorebook list (as CharaVault does)
+const datacatLorebookView = new LorebookView(datacatLorebooks);
+
 class DatacatProvider extends ProviderBase {
     // ── Identity ────────────────────────────────────────────
 
@@ -76,6 +81,7 @@ class DatacatProvider extends ProviderBase {
     get iconUrl() { return CoreAPI.serverUrl ? CoreAPI.serverUrl(`/api/ext/${EXT_ID}/dc-icon`) : `/api/ext/${EXT_ID}/dc-icon`; }
     // CL-only: deprecated, disabledByDefault, minClHelperVersion removed; Sigma reads manifest row (beta: true).
     get browseView() { return datacatBrowseView; }
+    get lorebookView() { return datacatLorebookView; }
 
     get linkStatFields() {
         return {
