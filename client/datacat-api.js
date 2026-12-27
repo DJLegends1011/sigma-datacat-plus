@@ -234,19 +234,37 @@ export async function checkDcPluginAvailable() {
 }
 
 /**
+ * Why the last /dc-init failed (the server's own reason: DataCat's error, a Cloudflare
+ * block, an unreachable site), or null after a success. initDcSession keeps its truthy/null
+ * contract; callers that show an error read this for the cause.
+ */
+let _lastDcInitFailure = null;
+export function getDcInitFailure() {
+    return _lastDcInitFailure;
+}
+
+/**
  * Initialize a DataCat session via the extension server.
  * @param {boolean} [force] - Force a new session even if one is cached
- * @returns {Promise<string|boolean|null>} Active token/truthy on success, or null on failure
+ * @returns {Promise<string|boolean|null>} Active token/truthy on success, or null on failure (see getDcInitFailure)
  */
 export async function initDcSession(force = false) {
     try {
         const forceFlag = typeof force === 'boolean' ? force : !!arguments[1];
         const resp = await dcHelperRequest(`${DC_EXT_BASE}/dc-init`, 'POST', forceFlag ? { force: true } : null);
-        if (!resp.ok) return null;
+        if (!resp.ok) {
+            _lastDcInitFailure = `the DataCat Plus server half answered HTTP ${resp.status}`;
+            return null;
+        }
         const data = await resp.json();
-        if (data?.ok) return data.token || true;
+        if (data?.ok) {
+            _lastDcInitFailure = null;
+            return data.token || true;
+        }
+        _lastDcInitFailure = (typeof data?.reason === 'string' && data.reason.trim()) || 'DataCat gave no session token';
         return null;
-    } catch {
+    } catch (err) {
+        _lastDcInitFailure = err?.message || 'the DataCat Plus server half could not be reached';
         return null;
     }
 }

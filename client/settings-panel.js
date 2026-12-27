@@ -14,6 +14,7 @@ import {
     datacatConnectAccountToken,
     datacatLogoutAccount,
     datacatRefreshToken,
+    datacatInitFailure,
     datacatClearSession,
     datacatGetSettingsFolders,
     datacatReorderFolders,
@@ -227,7 +228,7 @@ export function bindSettings(root, { settings, CoreAPI, signal }) {
         try {
             const ok = await datacatRefreshToken();
             if (ok) CoreAPI.showToast('New DataCat token obtained!', 'success');
-            else CoreAPI.showToast('Failed to obtain new token', 'error');
+            else CoreAPI.showToast(`Failed to obtain new token: ${datacatInitFailure() || 'DataCat gave no session token'}`, 'error', 9000);
             updateSessionStatus();
         } catch (err) {
             CoreAPI.showToast(`Refresh error: ${err.message}`, 'error');

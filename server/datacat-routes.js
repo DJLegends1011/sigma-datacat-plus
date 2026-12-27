@@ -159,7 +159,21 @@ function extractHtmlTitle(html) {
     return title ? title.slice(0, 200) : null;
 }
 
-function formatDcError(response, data, rawText, fallbackLabel = 'DataCat request') {
+// Cloudflare's bot check in front of datacat.run answers with its own HTML page instead of
+// DataCat's JSON ("Just a moment..." challenge, "Attention Required!" / "Access denied" blocks)
+export function isCloudflareChallenge(response, title) {
+    if (response?.headers?.get?.('cf-mitigated') === 'challenge') return true;
+    if (![403, 429, 503].includes(response?.status)) return false;
+    return /^just a moment|attention required|cloudflare/i.test(title || '');
+}
+
+export function describeCloudflareBlock(status, title) {
+    return `DataCat's Cloudflare check blocked this Sigma server's connection (HTTP ${status}${title ? `: ${title}` : ''}). `
+        + 'This is datacat.run refusing the network, not your login: VPNs, proxies, cloud or hosting '
+        + 'addresses and some mobile networks get flagged. Try again from another network or with the VPN off.';
+}
+
+export function formatDcError(response, data, rawText, fallbackLabel = 'DataCat request') {
     const jsonMsg = data && typeof data === 'object'
         ? (data.reason || data.error || data.message || null)
         : null;
@@ -167,6 +181,9 @@ function formatDcError(response, data, rawText, fallbackLabel = 'DataCat request
         return jsonMsg.trim();
     }
     const title = extractHtmlTitle(rawText);
+    if (isCloudflareChallenge(response, title)) {
+        return describeCloudflareBlock(response.status, title);
+    }
     if (title) {
         return `DataCat returned HTTP ${response.status}: ${title}`;
     }

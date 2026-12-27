@@ -26,6 +26,7 @@ import {
     resolveTagNames,
     checkDcPluginAvailable,
     initDcSession,
+    getDcInitFailure,
     restoreDatacatAccount,
     fetchDatacatCharacter,
     fetchDatacatDownload,
@@ -4077,10 +4078,14 @@ async function startDcSession() {
         return;
     }
     if (!(await ensureDcSession())) {
+        // the server's reason (DataCat's error, a Cloudflare block, an unreachable site), issue #2
+        const why = getDcInitFailure();
         renderBrowseError(document.getElementById('datacatGrid'), {
             provider: PROVIDER_ID,
-            error: new Error('Failed to initialize a DataCat session (/dc-init returned no token)'),
-            message: 'Failed to initialize a DataCat session. DataCat may be temporarily unavailable.',
+            error: new Error(`Failed to initialize a DataCat session: ${why || '/dc-init returned no token'}`),
+            title: why ? 'Couldn\'t start a DataCat session' : undefined,
+            message: why
+                || 'Failed to initialize a DataCat session. DataCat may be temporarily unavailable.',
             retry: () => view.reload({ force: true }),
         });
         return;

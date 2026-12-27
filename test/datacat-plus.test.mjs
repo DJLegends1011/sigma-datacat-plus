@@ -358,7 +358,13 @@ test('HTML error pages from DataCat surface DataCat status and <title> without c
 
     const folders = await aliceExt('/dc-folders');
     assert.equal(folders.status, 403);
-    assert.match(folders.body.error, /DataCat returned HTTP 403: Just a moment/);
+    // Cloudflare's challenge page is named as a network block (issue #2), title kept for the report
+    assert.match(folders.body.error, /Cloudflare check blocked this Sigma server's connection \(HTTP 403: Just a moment\.\.\.\)/);
+
+    // any other HTML error page still reports DataCat's status and <title>
+    datacatResponder = () => textResp('<html><head><title>Bad Gateway</title></head><body>oops</body></html>', 502);
+    const gateway = await aliceExt('/dc-folders');
+    assert.match(gateway.body.error, /DataCat returned HTTP 502: Bad Gateway/);
 });
 
 test('/dc-proxy answers are sandboxed and size-capped; no route echoes a token', async () => {

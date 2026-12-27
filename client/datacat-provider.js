@@ -28,6 +28,7 @@ import {
     validateDcSession,
     clearDcSession,
     initDcSession,
+    getDcInitFailure,
     checkDcPluginAvailable,
     buildV2FromDatacat,
     buildV2FromDownload,
@@ -593,6 +594,10 @@ export async function datacatRefreshToken() {
     const pluginOk = await checkDcPluginAvailable();
     if (!pluginOk) return null;
     return initDcSession(true);
+}
+
+export function datacatInitFailure() {
+    return getDcInitFailure();
 }
 
 export async function datacatClearSession() {
