@@ -1524,3 +1524,44 @@ function normalizeMeiliHit(hit) {
         _source: 'meilisearch',
     };
 }
+
+// ========================================
+// LOREBOOKS (Sigma's Online "Lorebooks" kind)
+// ========================================
+
+/** DataCat's public lorebook sorts (the site's own list, scope public). */
+export const DATACAT_LOREBOOK_SORTS = ['updated', 'popular', 'entries', 'tokens', 'characters'];
+
+/** The public lorebook list path: q, a known sort (else the site's default, updated), limit, offset. */
+export function buildDatacatLorebooksPath({ q = '', sort = 'updated', limit = 48, offset = 0 } = {}) {
+    const params = new URLSearchParams();
+    params.set('sort', DATACAT_LOREBOOK_SORTS.includes(sort) ? sort : 'updated');
+    params.set('limit', String(Math.max(1, Math.min(100, Number(limit) || 48))));
+    params.set('offset', String(Math.max(0, Number(offset) || 0)));
+    const query = String(q || '').trim();
+    if (query) params.set('q', query);
+    return `/api/lorebooks?${params.toString()}`;
+}
+
+/**
+ * One page of public lorebooks.
+ * @returns {Promise<{totalCount: number, hasMore: boolean, lorebooks: Object[]}>} failures throw classified errors
+ */
+export async function fetchDatacatLorebooks(opts = {}) {
+    const response = await dcFetch(buildDatacatLorebooksPath(opts));
+    const data = await readJsonClassified(response);
+    if (data?.success === false) throw new Error(data.error || 'DataCat could not list lorebooks');
+    return { totalCount: Number(data.totalCount) || 0, hasMore: data.hasMore === true, lorebooks: Array.isArray(data.lorebooks) ? data.lorebooks : [] };
+}
+
+/**
+ * One lorebook with its entries (the reply also lists every bot using it; callers keep only what they need).
+ * @returns {Promise<Object>} the lorebook; failures throw classified errors
+ */
+export async function fetchDatacatLorebook(lorebookId) {
+    if (!/^[a-f0-9-]{1,64}$/i.test(String(lorebookId || ''))) throw new Error('not a DataCat lorebook id');
+    const response = await dcFetch(`/api/lorebooks/${lorebookId}`);
+    const data = await readJsonClassified(response);
+    if (!data?.lorebook) throw new Error(data?.error || 'DataCat answered no lorebook');
+    return data.lorebook;
+}

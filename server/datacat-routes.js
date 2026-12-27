@@ -229,6 +229,8 @@ const DC_ALLOWED_PATHS = [
     /^\/api\/creators\/[a-f0-9-]+$/,
     /^\/api\/creators\/[a-f0-9-]+\/characters\b/,
     /^\/api\/tags\/faceted\b/,
+    /^\/api\/lorebooks$/,
+    /^\/api\/lorebooks\/[a-f0-9-]+$/,
     /^\/api\/extraction\/status-projection$/,
 ];
 
