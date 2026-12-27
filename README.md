@@ -9,6 +9,7 @@
 ## What it does
 
 - **Browse and search DataCat:** the Recent and Fresh feeds, creator pages, the people you follow, SFW/NSFW, and Σ's usual filters. Cards you already have are marked "in library".
+- **DataCat's own sorts and filters:** every order the site offers (Freshest, Score, Chat Count, MSG/Chat, First Published) over the last 24 hours, this week, this month or all time, and the site's switches in Features: Only Gone From JanitorAI, Hide Undownloadable, Hide Damaged Cards, Hide Missing Lorebooks and Match Any Chosen Tag. Signed in, creators you blocked on datacat.run stay hidden here too.
 - **Also searches JanitorAI listings** (through Σ's own JannyAI search) and Hampter's sorts.
 - **Every tag DataCat has:** the creator's own tags show in the preview and stay on the card you import. In the Tags list, tap a tag to include it, again to block it, again to clear it.
 - **Blocked tags follow your account:** signed in, a tag you block here is blocked on datacat.run and your other devices too.

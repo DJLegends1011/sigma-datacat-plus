@@ -7,7 +7,7 @@
 
 import {
     BrowseView, renderViewToggle, updateNsfwToggleButton, renderFeatureFilterItems, setFilterCount,
-    featureFilterState, libraryFeatureRows, activeFeatureRows, featurePasses, countActiveFeatures,
+    featureFilterState, libraryFeatureRows, activeFeatureRows, featurePasses, countActiveFeatures, setFeatureRowsDisabled,
     browseCardImageWidth, cardTagsHtml, libraryBadgeHtml, libraryCardClass,
     tagStateButtonHtml, updateTagStateButton, registerCdAdapter, cdCharId,
 } from '/modules/providers/browse-view.js';
@@ -34,6 +34,7 @@ import {
     fetchDatacatYoursCharacters,
     fetchDatacatFolderCharacters,
     fetchRecentPublic,
+    normalizeDatacatCreatorIdList,
     fetchFreshCharacters,
     fetchFacetedTags,
     submitExtraction,
@@ -175,6 +176,23 @@ let datacatBlockedKeys = new Set();
 let datacatBlockedLoaded = false;
 let datacatBlockedSaveTimer = null;
 let datacatBlockedSyncToken = 0;
+// Blocked creators: the account's own list (datacat.run's "block creator"), read with the blocked tags;
+// recent-public drops them itself (blockedCreatorIds), the other Browse feeds here by the row's creator
+// id. Following is left alone: those are creators you chose. Signed out there is none (the list lives
+// only on the account, as on the site).
+let datacatBlockedCreatorIds = new Set();
+
+function setBlockedCreators(list) {
+    const before = [...datacatBlockedCreatorIds].join(',');
+    datacatBlockedCreatorIds = new Set(normalizeDatacatCreatorIdList(list));
+    return before !== [...datacatBlockedCreatorIds].join(',');
+}
+
+function isDatacatRowCreatorBlocked(row) {
+    if (!datacatBlockedCreatorIds.size || !row) return false;
+    const id = String(row.creatorId || row.creator_id || '').trim().toLowerCase();
+    return !!id && datacatBlockedCreatorIds.has(id);
+}
 
 const tagMatchKey = (s) => String(s || '')
     .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
@@ -225,9 +243,12 @@ async function syncDatacatBlockedTags() {
     let changed;
     if (!datacatAccountLoggedIn) {
         changed = setBlockedTags(local);
+        changed = setBlockedCreators([]) || changed;
     } else {
         const res = await fetchDatacatBlockedTags().catch(() => null);
         if (token !== datacatBlockedSyncToken) return;
+        // a failed read keeps the creators already known, as the tags keep the local list
+        const creatorsChanged = res?.ok ? setBlockedCreators(res.creators || []) : false;
         if (!res?.ok) {
             // the account list didn't answer: keep blocking what this device knows
             changed = setBlockedTags(local);
@@ -238,6 +259,7 @@ async function syncDatacatBlockedTags() {
             changed = setBlockedTags(res.tags || []);
             setDcSetting('datacatBlockedTags', [...datacatBlockedTags.values()]);
         }
+        changed = changed || creatorsChanged;
     }
     datacatBlockedLoaded = true;
     if (!changed) return;
@@ -371,13 +393,69 @@ const DATACAT_FEATURE_FILTERS = [
     ...libraryFeatureRows('datacat', () => view, (c) => isCharPossibleMatchObj(c)),
     { key: 'hideJanitor', id: 'datacatFilterHideJanitor', section: 'source', icon: 'fa-cat', label: 'Hide JanitorAI',
       exclude: (c) => getSourceKind(c) === 'janitor' },
+    // DataCat applies the rows below itself (recent-public parameters, the ones datacat.run's own
+    // filters send), so they carry no predicate; serverParam names the fetchRecentPublic option.
+    // Only the Recent feed takes them: elsewhere they grey (updateDatacatServerFilterRows).
+    { key: 'goneFromJanitor', id: 'datacatFilterGoneFromJanitor', section: 'source', icon: 'fa-ghost', label: 'Only Gone From JanitorAI',
+      serverParam: 'notOnJanitorOnly' },
+    { key: 'hideUndownloadable', id: 'datacatFilterHideUndownloadable', section: 'cards', icon: 'fa-lock', label: 'Hide Undownloadable',
+      serverParam: 'downloadableOnly' },
+    { key: 'hideDegraded', id: 'datacatFilterHideDegraded', section: 'cards', icon: 'fa-heart-crack', label: 'Hide Damaged Cards',
+      serverParam: 'hideDegraded' },
+    { key: 'hideMissingLore', id: 'datacatFilterHideMissingLore', section: 'cards', icon: 'fa-book-skull', label: 'Hide Missing Lorebooks',
+      serverParam: 'hideUnavailableLorebooks' },
+    { key: 'matchAnyTag', id: 'datacatFilterMatchAnyTag', section: 'tags', icon: 'fa-code-branch', label: 'Match Any Chosen Tag',
+      serverParam: 'tagMatchAny' },
 ];
+const DATACAT_SERVER_FILTERS = DATACAT_FEATURE_FILTERS.filter(f => f.serverParam);
 const datacatFeatureState = featureFilterState(DATACAT_FEATURE_FILTERS);
 const DATACAT_FILTER_SECTIONS = [
     { key: 'personal', title: 'Personal <span style="font-size: 0.8em; opacity: 0.6;">(requires login)</span>:' },
     { key: 'library', title: 'Library:' },
     { key: 'source', title: 'Source:', wrapId: 'datacatFilterSourceSection', noHr: true },
+    { key: 'cards', title: 'Cards:' },
+    { key: 'tags', title: 'Tags:' },
 ];
+
+/** The recent-public options the switched-on server rows ask for. */
+function datacatServerFilterOptions() {
+    const out = {};
+    for (const f of DATACAT_SERVER_FILTERS) {
+        if (!datacatFeatureState[f.key]) continue;
+        if (f.serverParam === 'tagMatchAny') out.tagMatch = 'any';
+        else out[f.serverParam] = true;
+    }
+    return out;
+}
+
+// the rows that narrow what DataCat sends (Match Any only widens, and only with two tags)
+function datacatServerFiltersNarrow() {
+    return DATACAT_SERVER_FILTERS.some(f => f.serverParam !== 'tagMatchAny' && datacatFeatureState[f.key]);
+}
+
+/**
+ * Whether this load reads /fresh. Search, tags, Collected and the server rows all need recent-public's
+ * parameters, which /fresh has none of, so they move a 24h/week sort onto recent-public with the same
+ * order and window. Kept as the one test loadCharacters, its paging and advanceDatacatPage share.
+ */
+function datacatUsesFreshEndpoint(parsed = parseSortMode(datacatSortMode)) {
+    return datacatBrowseMode !== 'creator'
+        && !!parsed?.freshEndpoint
+        && !datacatFeatureState.onlyYours
+        && datacatActiveTagIds.size === 0
+        && !datacatSearchQuery
+        && !datacatServerFiltersNarrow();
+}
+
+// Sigma greys an unavailable control and says why: the server rows reach only the Recent feed
+function updateDatacatServerFilterRows() {
+    let why = '';
+    if (datacatViewMode === 'following') why = 'Not available in Following';
+    else if (datacatBrowseMode === 'creator') why = 'Not available on a creator page';
+    else if (datacatFeatureState.onlyYours) why = 'Not available with Collected';
+    else if (isJannySortMode(datacatSortMode) || isHampterSortMode(datacatSortMode)) why = 'Not available with JanitorAI sorts';
+    setFeatureRowsDisabled(DATACAT_SERVER_FILTERS, !!why, why);
+}
 
 // scored by the view's own hitMatchName, so the badge, the Hide Possible row and the import button agree
 function isCharPossibleMatchObj(c) {
@@ -701,10 +779,9 @@ function advanceDatacatPage() {
         meiliCurrentPage++;
     } else {
         const parsed = parseSortMode(datacatSortMode);
-        // Mirrors isFreshMode: tag-filtered, searched, or Yours-filtered fresh sorts load via the
-        // offset endpoint, so growing the fresh limits for them advanced nothing (the old stall) -
-        // they ride the offset
-        if (parsed && !datacatFeatureState.onlyYours && datacatActiveTagIds.size === 0 && !datacatSearchQuery) {
+        // Only a /fresh load grows the fresh limits; every other sort rides the offset (growing the
+        // limits for a recent-public load advanced nothing, the old stall)
+        if (datacatUsesFreshEndpoint(parsed)) {
             if (parsed.window === '24h') datacatFreshLimit24 += FRESH_PAGE_INCREMENT;
             else datacatFreshLimitWeek += FRESH_PAGE_INCREMENT;
         }
@@ -718,6 +795,7 @@ function filterDatacatCharacters(characters) {
         : characters.filter(c => !isNsfw(c));
     // the feeds DataCat can't block on its side (Fresh, creator, JanitorAI sorts) carry their tags
     if (datacatBlockedKeys.size) filtered = filtered.filter(c => !isDatacatRowBlocked(c));
+    if (datacatBlockedCreatorIds.size) filtered = filtered.filter(c => !isDatacatRowCreatorBlocked(c));
 
     const activeRows = activeFeatureRows(DATACAT_FEATURE_FILTERS, datacatFeatureState);
     if (activeRows.length) {
@@ -785,6 +863,7 @@ function updateLoadMore() {
 async function loadCharacters(append = false) {
     if (append && datacatIsLoading) return;
     if (!append) { datacatAutoTopUps = 0; datacatTopUpVisible = 0; datacatGridRenderedCount = 0; datacatAccountedVisible = 0; datacatHoldingRender = false; }
+    if (!append) updateDatacatServerFilterRows(); // a creator page and Collected grey the server rows
     const thisToken = ++datacatLoadToken;
     datacatIsLoading = true;
     let visibleNew = Infinity; // error paths must never trigger the top-up chain
@@ -878,19 +957,20 @@ async function loadCharacters(append = false) {
         } else {
             const tagIds = [...datacatActiveTagIds];
             const parsed = parseSortMode(datacatSortMode);
-            // Search and tags both force the offset endpoint (fresh has neither); keep this
-            // in lockstep with isFreshMode below and the fresh gate in advanceDatacatPage
-            const useRecent = !parsed || tagIds.length > 0 || !!datacatSearchQuery;
-            if (useRecent) {
+            // one test for this, isFreshMode below and advanceDatacatPage (datacatUsesFreshEndpoint)
+            if (!datacatUsesFreshEndpoint(parsed)) {
+                // recent-public takes every order and window the sort menu offers (sort=, as the
+                // site sends it, and freshWithinHours), so a filtered 24h/week sort keeps both
                 const data = await fetchRecentPublic({
                     limit: PAGE_SIZE,
                     offset: datacatCurrentOffset,
                     tagIds: tagIds.length > 0 ? tagIds : undefined,
                     blockedTagIds: blockedTagIdList(),
+                    blockedCreatorIds: [...datacatBlockedCreatorIds],
                     search: datacatSearchQuery || undefined,
-                    // recent-public honors only sortBy=score, so Score sorts survive tag/search
-                    // filtering; the other fresh sorts fall back to newest-first on this path
-                    sortBy: parsed?.sortBy === 'score' ? 'score' : undefined
+                    sortBy: parsed?.sortBy,
+                    freshWithinHours: parsed?.hours ?? null,
+                    ...datacatServerFilterOptions(),
                 });
                 list = data?.characters || [];
                 total = data?.totalCount || 0;
@@ -912,7 +992,7 @@ async function loadCharacters(append = false) {
         if (!delegatesInitialized) return;
 
         const freshParsed = parseSortMode(datacatSortMode);
-        const isFreshMode = datacatBrowseMode !== 'creator' && !datacatFeatureState.onlyYours && freshParsed && datacatActiveTagIds.size === 0 && !datacatSearchQuery;
+        const isFreshMode = datacatUsesFreshEndpoint(freshParsed);
         const isMeili = isJannySortMode(datacatSortMode);
         const isHampter = isHampterSortMode(datacatSortMode);
 
@@ -1326,6 +1406,7 @@ function updateTagsVisibility() {
 }
 
 function updateSourceFilterVisibility() {
+    updateDatacatServerFilterRows();
     const section = document.getElementById('datacatFilterSourceSection');
     if (!section) return;
     // Source filters only meaningful in DataCat-native sort modes (mixed sources).
@@ -1396,6 +1477,21 @@ const FRESH_SORT_LABELS = [
     { value: 'first_published', label: 'First Published', icon: 'fa-solid fa-calendar-day' },
 ];
 
+// The sort menu's windows. 24h and week read the /fresh endpoint (a cumulative top-N list) unless a
+// filter only recent-public takes is on; month and all time always read recent-public, whose
+// freshWithinHours takes only 24/168/720 and whose all-time order needs no window. Freshest over all
+// time is the plain Recent feed, so that window leaves it out.
+const SORT_WINDOWS = [
+    { suffix: '24h', group: 'Last 24 Hours', short: '24h', hours: 24, freshEndpoint: true },
+    { suffix: 'week', group: 'This Week', short: 'Week', hours: 168, freshEndpoint: true },
+    { suffix: 'month', group: 'This Month', short: 'Month', hours: 720, freshEndpoint: false },
+    { suffix: 'all', group: 'All Time', short: 'All Time', hours: null, freshEndpoint: false, skip: ['fresh'] },
+];
+
+function windowSortOptions(w) {
+    return FRESH_SORT_LABELS.filter(o => !w.skip?.includes(o.value));
+}
+
 const CREATOR_SORT_OPTIONS = [
     { value: 'chat_count', label: 'Most Messages', icon: 'fa-solid fa-comments' },
     { value: 'newest', label: 'Newest', icon: 'fa-solid fa-calendar-plus' },
@@ -1414,9 +1510,12 @@ function parseSortMode(mode) {
     if (mode === 'recent') return null;
     if (isJannySortMode(mode)) return null;
     if (isHampterSortMode(mode)) return null;
-    if (mode.endsWith('_week')) return { sortBy: mode.slice(0, -5), window: 'week' };
-    if (mode.endsWith('_24h')) return { sortBy: mode.slice(0, -4), window: '24h' };
-    return { sortBy: mode, window: '24h' };
+    for (const w of SORT_WINDOWS) {
+        if (mode.endsWith(`_${w.suffix}`)) {
+            return { sortBy: mode.slice(0, -(w.suffix.length + 1)), window: w.suffix, hours: w.hours, freshEndpoint: w.freshEndpoint };
+        }
+    }
+    return { sortBy: mode, window: '24h', hours: 24, freshEndpoint: true };
 }
 
 const JANNY_SORT_OPTIONS = [
@@ -1440,24 +1539,21 @@ const HAMPTER_SORT_OPTIONS = [
 // the user saved it would otherwise reach parseSortMode and be sent upstream as a literal sortBy.
 function isKnownSortMode(mode) {
     if (mode === 'recent') return true;
-    if (FRESH_SORT_LABELS.some(o => mode === `${o.value}_24h` || mode === `${o.value}_week`)) return true;
+    if (SORT_WINDOWS.some(w => windowSortOptions(w).some(o => mode === `${o.value}_${w.suffix}`))) return true;
     if (HAMPTER_SORT_OPTIONS.some(o => o.value === mode)) return true;
     return JANNY_SORT_OPTIONS.some(o => o.value === mode);
 }
 
 function buildSortOptionsHtml(selected) {
     let html = `<option value="recent" data-icon="fa-solid fa-clock" ${selected === 'recent' ? 'selected' : ''}>Recent</option>`;
-    html += '<optgroup label="Last 24 Hours">';
-    for (const o of FRESH_SORT_LABELS) {
-        const val = `${o.value}_24h`;
-        html += `<option value="${val}" data-icon="${o.icon}" ${val === selected ? 'selected' : ''}>${o.label}</option>`;
+    for (const w of SORT_WINDOWS) {
+        html += `<optgroup label="${w.group}">`;
+        for (const o of windowSortOptions(w)) {
+            const val = `${o.value}_${w.suffix}`;
+            html += `<option value="${val}" data-icon="${o.icon}" ${val === selected ? 'selected' : ''}>${o.label}</option>`;
+        }
+        html += '</optgroup>';
     }
-    html += '</optgroup><optgroup label="This Week">';
-    for (const o of FRESH_SORT_LABELS) {
-        const val = `${o.value}_week`;
-        html += `<option value="${val}" data-icon="${o.icon}" ${val === selected ? 'selected' : ''}>${o.label}</option>`;
-    }
-    html += '</optgroup>';
     html += '<optgroup label="JanitorAI (Hampter)">';
     for (const o of HAMPTER_SORT_OPTIONS) {
         html += `<option value="${o.value}" data-icon="${o.icon}" ${o.value === selected ? 'selected' : ''}>${o.label}</option>`;
@@ -3570,10 +3666,19 @@ function initDatacatView() {
                 renderDatacatYoursFolderOptions();
             }
             updateDatacatYoursFolderBar();
+            updateDatacatServerFilterRows();
         }
         if (datacatViewMode === 'following') renderFollowing();
         else if (f.key === 'onlyYours') {
             resetDatacatYoursPagination();
+            view.reload();
+        } else if (f.serverParam) {
+            // DataCat applies these, so the feed is fetched again from the first page
+            // (Match Any changes nothing with fewer than two tags chosen)
+            if (f.serverParam === 'tagMatchAny' && datacatActiveTagIds.size < 2) return;
+            datacatCurrentOffset = 0;
+            datacatFreshLimit24 = 80;
+            datacatFreshLimitWeek = 20;
             view.reload();
         } else repaintDatacatGrid();
     }, { badge: updateDatacatFiltersButtonState });
@@ -4056,18 +4161,10 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
 
     getSettingsConfig() {
         return {
+            // the same tables the sort menu is built from, so a saved default always names a live sort
             browseSortOptions: [
                 { value: 'recent', label: 'Recent' },
-                { value: 'fresh_24h', label: 'Freshest (24h)' },
-                { value: 'score_24h', label: 'Score (24h)' },
-                { value: 'chat_count_24h', label: 'Chat Count (24h)' },
-                { value: 'messages_per_chat_24h', label: 'MSG/Chat (24h)' },
-                { value: 'first_published_24h', label: 'First Published (24h)' },
-                { value: 'fresh_week', label: 'Freshest (Week)' },
-                { value: 'score_week', label: 'Score (Week)' },
-                { value: 'chat_count_week', label: 'Chat Count (Week)' },
-                { value: 'messages_per_chat_week', label: 'MSG/Chat (Week)' },
-                { value: 'first_published_week', label: 'First Published (Week)' },
+                ...SORT_WINDOWS.flatMap(w => windowSortOptions(w).map(o => ({ value: `${o.value}_${w.suffix}`, label: `${o.label} (${w.short})` }))),
             ],
             followingSortOptions: [
                 { value: 'newest', label: 'Newest Created' },

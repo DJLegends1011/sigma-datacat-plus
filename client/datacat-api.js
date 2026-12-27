@@ -802,26 +802,75 @@ export async function fetchDatacatYoursCharacters(opts = {}) {
 // BROWSE / SEARCH
 // ========================================
 
+// recent-public's orders, as datacat.run's own sort menu sends them ('fresh' = newest added)
+export const DATACAT_RECENT_SORTS = Object.freeze(['fresh', 'score', 'chat_count', 'messages_per_chat', 'first_published']);
+// the only windows recent-public honors; any other freshWithinHours is ignored upstream (checked live 2026-12-27)
+export const DATACAT_FRESH_WINDOWS = Object.freeze([24, 168, 720]);
+// DataCat keeps at most 100 blocked creators per account
+export const DATACAT_BLOCKED_CREATORS_MAX = 100;
+
+const DATACAT_RECENT_FLAGS = Object.freeze([
+    ['downloadableOnly', 'downloadableOnly'],
+    ['hideDegraded', 'hideDegraded'],
+    ['hideUnavailableLorebooks', 'hideUnavailableLorebooks'],
+    ['notOnJanitorOnly', 'notOnJanitorOnly'],
+]);
+
+/** Creator ids for blockedCreatorIds: strings, trimmed, no repeats, sorted (the site's order), at most 100. */
+export function normalizeDatacatCreatorIdList(list) {
+    if (!Array.isArray(list)) return [];
+    const out = new Set();
+    for (const c of list) {
+        // as the site keeps them: lowercase, no janitor:/saucepan: prefix
+        const id = String((c && typeof c === 'object') ? (c.id ?? '') : (c ?? '')).trim().toLowerCase().replace(/^(janitor|saucepan):/, '');
+        if (/^[a-z0-9-]{1,64}$/.test(id)) out.add(id);
+    }
+    return [...out].sort().slice(0, DATACAT_BLOCKED_CREATORS_MAX);
+}
+
 /**
- * Fetch recent public characters (the main browse endpoint).
+ * The recent-public path for one page.
  * @param {Object} [opts]
  * @param {number} [opts.limit=24]
  * @param {number} [opts.offset=0]
  * @param {number[]} [opts.tagIds] - Active tag ID filters
+ * @param {'all'|'any'} [opts.tagMatch='all'] - 'any' sent only with two or more tags, as the site does
+ * @param {number[]} [opts.blockedTagIds]
+ * @param {Array<string|{id: string}>} [opts.blockedCreatorIds]
  * @param {string} [opts.search] - Full text search (matches character AND creator names)
- * @param {string} [opts.sortBy] - Result order; the endpoint honors only 'score' (verified live)
+ * @param {string} [opts.sortBy] - One of DATACAT_RECENT_SORTS, sent as sort= like the site; others dropped
+ * @param {number} [opts.freshWithinHours] - 24, 168 or 720; others dropped
+ * @param {boolean} [opts.downloadableOnly]
+ * @param {boolean} [opts.hideDegraded]
+ * @param {boolean} [opts.hideUnavailableLorebooks]
+ * @param {boolean} [opts.notOnJanitorOnly]
  * @param {number} [opts.minTotalTokens=MIN_TOTAL_TOKENS]
+ */
+export function buildDatacatRecentPublicPath(opts = {}) {
+    const { limit = 24, offset = 0, tagIds = [], tagMatch = 'all', blockedTagIds = [], blockedCreatorIds = [],
+        search = '', sortBy = '', freshWithinHours = null, minTotalTokens = MIN_TOTAL_TOKENS } = opts;
+    let path = `/api/characters/recent-public?limit=${limit}&offset=${offset}&summary=1&minTotalTokens=${minTotalTokens}`;
+    const tags = normalizeDatacatIdList(tagIds || []);
+    if (tags.length > 0) path += `&tagIds=${tags.join(',')}`;
+    if (tags.length > 1 && tagMatch === 'any') path += '&tagMatch=any';
+    const blocked = normalizeDatacatIdList(blockedTagIds || []);
+    if (blocked.length > 0) path += `&blockedTagIds=${blocked.join(',')}`;
+    const creators = normalizeDatacatCreatorIdList(blockedCreatorIds);
+    if (creators.length > 0) path += `&blockedCreatorIds=${creators.join(',')}`;
+    if (search) path += `&search=${encodeURIComponent(search)}`;
+    if (DATACAT_RECENT_SORTS.includes(sortBy)) path += `&sort=${sortBy}`;
+    const hours = Number(freshWithinHours);
+    if (DATACAT_FRESH_WINDOWS.includes(hours)) path += `&freshWithinHours=${hours}`;
+    for (const [key, param] of DATACAT_RECENT_FLAGS) if (opts[key] === true) path += `&${param}=1`;
+    return path;
+}
+
+/**
+ * Fetch recent public characters (the main browse endpoint). Options as buildDatacatRecentPublicPath.
  * @returns {Promise<{totalCount: number, characters: Object[]}>} failures throw classified errors
  */
 export async function fetchRecentPublic(opts = {}) {
-    const { limit = 24, offset = 0, tagIds = [], blockedTagIds = [], search = '', sortBy = '', minTotalTokens = MIN_TOTAL_TOKENS } = opts;
-    let path = `/api/characters/recent-public?limit=${limit}&offset=${offset}&summary=1&minTotalTokens=${minTotalTokens}`;
-    if (tagIds.length > 0) path += `&tagIds=${tagIds.join(',')}`;
-    const blocked = normalizeDatacatIdList(blockedTagIds);
-    if (blocked.length > 0) path += `&blockedTagIds=${blocked.join(',')}`;
-    if (search) path += `&search=${encodeURIComponent(search)}`;
-    if (sortBy) path += `&sortBy=${encodeURIComponent(sortBy)}`;
-    const response = await dcFetch(path);
+    const response = await dcFetch(buildDatacatRecentPublicPath(opts));
     const data = await readJsonClassified(response);
     return { totalCount: data.totalCount || 0, characters: data.characters || [] };
 }
